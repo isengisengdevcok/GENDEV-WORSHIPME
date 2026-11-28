@@ -8,7 +8,7 @@ import { useWorshipStore } from '@/src/stores/useWorshipStore';
  * Double-click anywhere to toggle fullscreen on projector monitor.
  */
 export function ProjectorOutputView() {
-  const { liveState } = useWorshipStore();
+  const { liveState, settings } = useWorshipStore();
   const containerRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [scale, setScale] = useState(1);
@@ -60,8 +60,12 @@ export function ProjectorOutputView() {
         typography={liveState.typography}
         isBlackScreen={liveState.isBlackScreen}
         isClearScreen={liveState.isClearScreen}
+        isLogoScreen={liveState.isLogoScreen}
+        churchName={settings.general.churchName}
         isEmergencyScreen={liveState.isEmergencyScreen}
         emergencyMessage={liveState.emergencyMessage}
+        alertMessage={liveState.alertMessage}
+        alertVisible={liveState.alertVisible}
         activeMediaUrl={liveState.activeMediaUrl}
         activeMediaType={liveState.activeMediaType}
         mediaIsPlaying={liveState.mediaIsPlaying}

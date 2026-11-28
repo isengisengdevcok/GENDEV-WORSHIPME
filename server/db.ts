@@ -290,6 +290,26 @@ function runMigrations(db: DatabaseSync) {
       new Date().toISOString()
     );
   }
+
+  if (!applied.has(2)) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS bible_synced_chapters (
+        version_id TEXT NOT NULL,
+        book_number INTEGER NOT NULL,
+        chapter INTEGER NOT NULL,
+        source TEXT NOT NULL DEFAULT 'sonnylazuardi/alkitab-api',
+        synced_at TEXT NOT NULL,
+        PRIMARY KEY (version_id, book_number, chapter),
+        FOREIGN KEY (version_id) REFERENCES bible_versions(id) ON DELETE CASCADE
+      );
+    `);
+
+    db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+      2,
+      'alkitab_api_chapter_cache',
+      new Date().toISOString()
+    );
+  }
 }
 
 function seedInitialData(db: DatabaseSync) {
@@ -314,11 +334,25 @@ function seedInitialData(db: DatabaseSync) {
     ).run(
       'tb-id',
       'TB',
-      'Alkitab Terjemahan Baru (Starter Corpus — Siap Impor Lengkap)',
+      'Alkitab Terjemahan Baru (TB)',
       'Indonesia',
-      'Teks lengkap TB memerlukan impor file berlisensi resmi melalui Bible Import Wizard.',
-      'Koleksi Ayat Utama Ibadah & Struktur 66 Kitab Siap Pakai',
+      'Alkitab Terjemahan Baru — Lembaga Alkitab Indonesia (via Alkitab API / SABDA)',
+      'sonnylazuardi/alkitab-api (alkitab.mobi) + Cache Offline SQLite',
       1,
+      now
+    );
+
+    db.prepare(
+      `INSERT INTO bible_versions (id, code, name, language, copyright, source_info, is_default, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'bis-id',
+      'BIS',
+      'Bahasa Indonesia Sehari-hari (BIS)',
+      'Indonesia',
+      'Alkitab Kabar Baik (BIS) via Alkitab API / SABDA',
+      'sonnylazuardi/alkitab-api (alkitab.mobi) + Cache Offline SQLite',
+      0,
       now
     );
 
@@ -328,10 +362,10 @@ function seedInitialData(db: DatabaseSync) {
     ).run(
       'kjv-en',
       'KJV',
-      'King James Version (Starter Public Domain)',
+      'King James Version (KJV)',
       'English',
       'Public Domain',
-      'Built-in English Comparative Corpus',
+      'sonnylazuardi/alkitab-api (alkitab.mobi) + Cache Offline SQLite',
       0,
       now
     );
@@ -388,6 +422,29 @@ function seedInitialData(db: DatabaseSync) {
     );
     for (const v of starterVerses) {
       insertVerse.run(...v);
+    }
+  } else {
+    // Upgrade existing persisted SQLite database labels seamlessly for Alkitab API
+    db.prepare(
+      `UPDATE bible_versions
+       SET name = 'Alkitab Terjemahan Baru (TB)',
+           source_info = 'sonnylazuardi/alkitab-api (alkitab.mobi) + Cache Offline SQLite'
+       WHERE id = 'tb-id'`
+    ).run();
+    const hasBis = db.prepare('SELECT id FROM bible_versions WHERE id = ?').get('bis-id');
+    if (!hasBis) {
+      db.prepare(
+        `INSERT INTO bible_versions (id, code, name, language, copyright, source_info, is_default, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`
+      ).run(
+        'bis-id',
+        'BIS',
+        'Bahasa Indonesia Sehari-hari (BIS)',
+        'Indonesia',
+        'Alkitab Kabar Baik (BIS) via Alkitab API / SABDA',
+        'sonnylazuardi/alkitab-api (alkitab.mobi) + Cache Offline SQLite',
+        now
+      );
     }
   }
 

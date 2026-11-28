@@ -31,7 +31,7 @@ const LITURGY_TYPES: Array<{ value: ServiceItemType; label: string }> = [
 ];
 
 export function WorshipPlannerPage() {
-  const { setPlaylistAndSync, setActivePage, settings, notify } = useWorshipStore();
+  const { setPlaylistAndSync, sendPlaylistItemToPreview, setActivePage, settings, notify } = useWorshipStore();
   const [services, setServices] = useState<WorshipService[]>([]);
   const [songs, setSongs] = useState<Song[]>([]);
   const [selected, setSelected] = useState<WorshipService | null>(null);
@@ -109,6 +109,7 @@ export function WorshipPlannerPage() {
             sourceId: song.id,
             title: song.title,
             subtitle: item.orderType,
+            rawLyrics: song.rawLyrics,
             slides: song.slides?.length
               ? song.slides
               : generateSlidesFromLyrics(song.rawLyrics, settings.typography.displayMode),
@@ -137,6 +138,7 @@ export function WorshipPlannerPage() {
             : 'announcement',
         title: item.title,
         subtitle: item.bibleRef || item.orderType,
+        rawLyrics: item.contentText || item.title,
         backgroundUrl:
           item.orderType === 'bible'
             ? '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg'
@@ -146,6 +148,7 @@ export function WorshipPlannerPage() {
         slides: textLines.map((ln, idx) => ({
           id: `${item.id}-sl-${idx}`,
           label: item.orderType,
+          sectionType: item.orderType === 'bible' ? 'scripture' : item.orderType === 'sermon' ? 'sermon' : 'announcement',
           text: ln,
           lines: [ln],
           reference: item.bibleRef,
@@ -154,8 +157,11 @@ export function WorshipPlannerPage() {
     }
 
     await setPlaylistAndSync(playlistItems);
-    setActivePage('presentation');
-    notify(`${playlistItems.length} item dari "${selected.title}" dikirim ke Presentation Playlist!`);
+    if (playlistItems[0]) {
+      sendPlaylistItemToPreview(playlistItems[0], 0);
+    }
+    setActivePage('easyworship');
+    notify(`${playlistItems.length} item dari "${selected.title}" dimuat ke Konsol Live!`);
   };
 
   return (
@@ -186,15 +192,15 @@ export function WorshipPlannerPage() {
                 onClick={() => setSelected(srv)}
                 className={`w-full text-left p-3 rounded-xl border transition-colors ${
                   selected?.id === srv.id
-                    ? 'border-violet-500 bg-violet-600/10'
-                    : 'border-slate-800 bg-[#0B0D14] hover:border-slate-700'
+                    ? 'border-violet-500 bg-violet-600/10 text-slate-900 dark:text-white'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] hover:border-slate-400 dark:hover:border-slate-700 text-slate-800 dark:text-slate-100'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-sm font-semibold truncate">{srv.title}</p>
-                  <CalendarDays className="h-4 w-4 text-cyan-400 shrink-0" />
+                  <CalendarDays className="h-4 w-4 text-cyan-500 dark:text-cyan-400 shrink-0" />
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                   {srv.isTemplate ? 'Template Liturgi' : srv.serviceDate} · {srv.items.length} item
                 </p>
               </button>
@@ -267,15 +273,15 @@ export function WorshipPlannerPage() {
                   {selected.items.map((item, idx) => (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-slate-800 bg-[#0B0D14] p-3 flex items-center justify-between gap-3"
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold text-cyan-400">
+                        <p className="text-xs font-semibold text-cyan-600 dark:text-cyan-400 tabular-nums">
                           {idx + 1}. {item.orderType.toUpperCase()} · {item.durationMin} menit
                         </p>
-                        <p className="text-sm font-medium text-white truncate">{item.title}</p>
+                        <p className="text-sm font-medium text-slate-900 dark:text-white truncate">{item.title}</p>
                         {(item.bibleRef || item.notes) && (
-                          <p className="text-xs text-slate-400 truncate">
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                             {item.bibleRef ? `Ayat: ${item.bibleRef} · ` : ''}
                             {item.notes}
                           </p>

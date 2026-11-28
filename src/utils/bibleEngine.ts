@@ -125,12 +125,14 @@ export interface ParsedVoiceQuery {
   bookName?: string;
   chapter?: number;
   verse?: number;
+  verseEnd?: number;
   searchQuery: string;
 }
 
 /**
- * Parses Indonesian voice commands such as:
+ * Parses Indonesian voice/text commands such as:
  * - "Yohanes tiga ayat enam belas"
+ * - "Mazmur 23:1-6"
  * - "Mazmur pasal dua puluh tiga"
  * - "Cari ayat tentang kasih"
  * - "Ayat tentang Tuhan sebagai gembala"
@@ -149,22 +151,24 @@ export function parseIndonesianBibleVoiceQuery(transcript: string): ParsedVoiceQ
     };
   }
 
-  // Normalize spoken Indonesian numbers
+  // Normalize spoken Indonesian numbers & range connectors
   const normalized = replaceIndonesianSpokenNumbers(lower)
     .replace(/\bpasal\b/g, ' ')
     .replace(/\bayat\b/g, ':')
+    .replace(/\b(?:sampai|hingga|s\/d)\b/g, '-')
     .replace(/\s*:\s*/g, ':')
+    .replace(/\s*-\s*/g, '-')
     .replace(/[.,!?]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Match book + chapter + optional verse (e.g. "yohanes 3:16", "mazmur 23", "1 korintus 13:4")
+  // Match book + chapter + optional verse + optional verseEnd (e.g. "yohanes 3:16", "mazmur 23:1-6", "1 korintus 13:4")
   const sortedBooks = [...BIBLE_BOOKS].sort((a, b) => b.nameId.length - a.nameId.length);
   for (const book of sortedBooks) {
     const candidates = [book.nameId.toLowerCase(), book.nameEn.toLowerCase(), ...book.aliases];
     for (const alias of candidates) {
       const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(`^${escaped}\\s+(\\d+)(?:[:\\s]+(\\d+))?$`, 'i');
+      const regex = new RegExp(`^${escaped}\\s+(\\d+)(?:[:\\s]+(\\d+)(?:-(\\d+))?)?$`, 'i');
       const m = normalized.match(regex);
       if (m) {
         return {
@@ -172,6 +176,7 @@ export function parseIndonesianBibleVoiceQuery(transcript: string): ParsedVoiceQ
           bookName: book.nameId,
           chapter: Number(m[1]),
           verse: m[2] ? Number(m[2]) : undefined,
+          verseEnd: m[3] ? Number(m[3]) : undefined,
           searchQuery: cleaned,
         };
       }

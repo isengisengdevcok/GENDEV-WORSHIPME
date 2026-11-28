@@ -68,6 +68,7 @@ export interface PlaylistItem {
   sourceId?: string;
   title: string;
   subtitle?: string;
+  rawLyrics?: string;
   slides: SlideContent[];
   backgroundUrl?: string;
   backgroundType?: 'image' | 'video' | 'color';
@@ -106,9 +107,12 @@ export interface LiveState {
   typography: TypographyConfig;
   isBlackScreen: boolean;
   isClearScreen: boolean;
+  isLogoScreen?: boolean;
   isLiveLocked: boolean;
   isEmergencyScreen: boolean;
   emergencyMessage: string;
+  alertMessage?: string;
+  alertVisible?: boolean;
   activeMediaUrl: string | null;
   activeMediaType: 'video' | 'audio' | 'image' | null;
   mediaIsPlaying: boolean;

@@ -4,8 +4,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import type { DatabaseSync } from 'node:sqlite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { convertImageBufferToWebp, convertVideoBufferToWebm } from './mediaTranscoder.js';
+import { ensureChapterCachedFromAlkitabApi } from './alkitabApi.js';
+import { parseIndonesianBibleVoiceQuery } from '../src/utils/bibleEngine.js';
+
+// Free-tier Google AI models (zero paid key required)
+const FREE_TEXT_MODEL = 'gemini-4-hydrogen';
+const FREE_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 
 export function resolveGeminiApiKey(): string | null {
   const envKey = process.env.GEMINI_API_KEY?.trim();
@@ -41,14 +47,36 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function safeJsonParse<T>(raw: string | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)) as T;
+      } catch {
+        return fallback;
+      }
+    }
+    return fallback;
+  }
+}
+
 function formatAiError(err: unknown): { status: number; message: string; requiresPaidKey?: boolean } {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('403')) {
     return {
       status: 403,
-      requiresPaidKey: true,
       message:
-        'API key Gemini tidak valid atau belum diatur. Pilih kunci API manual/berbayar lewat AI Studio Settings > Secrets (GEMINI_API_KEY) atau file .env server.',
+        'API key Gemini tidak valid atau belum aktif. Periksa pengaturan GEMINI_API_KEY di AI Studio Settings > Secrets.',
     };
   }
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
@@ -56,7 +84,13 @@ function formatAiError(err: unknown): { status: number; message: string; require
       status: 429,
       requiresPaidKey: true,
       message:
-        'Kuota API Gemini tercapai atau model gambar/video ini memerlukan API key berbayar di AI Studio Settings > Secrets (GEMINI_API_KEY).',
+        'Batas kuota API Gemini sementara tercapai. Tunggu beberapa saat atau gunakan fitur AI Gratis (gemini-4-hydrogen).',
+    };
+  }
+  if (raw.includes('NOT_FOUND') || raw.includes('404')) {
+    return {
+      status: 404,
+      message: 'Model AI yang diminta tidak tersedia pada kunci API saat ini. Gunakan fitur Google AI Gratis (gemini-4-hydrogen).',
     };
   }
   return { status: 500, message: raw };
@@ -69,6 +103,118 @@ function validateSafeCustomEndpoint(endpoint: string): boolean {
   } catch {
     return false;
   }
+}
+
+function sanitizeHexColor(hex: string | undefined, fallback: string): string {
+  if (hex && /^#[0-9a-fA-F]{6}$/.test(hex.trim())) {
+    return hex.trim();
+  }
+  return fallback;
+}
+
+/**
+ * Generates a crisp 1920x1080 SVG worship sanctuary backdrop from AI-designed palette, lighting, and motif.
+ * Always keeps the center/lower reading zone calm and dark enough for high-contrast white lyrics.
+ */
+function buildSanctuarySvg(spec: {
+  bgTop: string;
+  bgMid: string;
+  bgBottom: string;
+  glowPrimary: string;
+  glowSecondary: string;
+  motif: 'light_rays' | 'aurora_waves' | 'starlight_sanctuary' | 'golden_horizon' | 'cross_glow';
+}): string {
+  const bgTop = sanitizeHexColor(spec.bgTop, '#081024');
+  const bgMid = sanitizeHexColor(spec.bgMid, '#121b3a');
+  const bgBottom = sanitizeHexColor(spec.bgBottom, '#060812');
+  const glowPrimary = sanitizeHexColor(spec.glowPrimary, '#f59e0b');
+  const glowSecondary = sanitizeHexColor(spec.glowSecondary, '#38bdf8');
+
+  let motifSvg = '';
+  if (spec.motif === 'light_rays') {
+    motifSvg = `
+      <g opacity="0.28" filter="url(#blurLg)">
+        <polygon points="960,-80 420,1080 680,1080" fill="url(#rayGrad)" />
+        <polygon points="960,-80 840,1080 1120,1080" fill="url(#rayGrad)" />
+        <polygon points="960,-80 1240,1080 1560,1080" fill="url(#rayGrad)" />
+      </g>`;
+  } else if (spec.motif === 'aurora_waves') {
+    motifSvg = `
+      <g opacity="0.32" filter="url(#blurLg)">
+        <path d="M-100,420 C380,180 780,620 1320,340 C1620,190 1840,320 2020,260 L2020,680 C1620,540 1220,760 720,620 C320,510 100,660 -100,580 Z" fill="url(#waveGrad1)" />
+        <path d="M-100,680 C440,520 960,820 1480,580 C1720,470 1900,560 2020,520 L2020,960 L-100,960 Z" fill="url(#waveGrad2)" />
+      </g>`;
+  } else if (spec.motif === 'cross_glow') {
+    motifSvg = `
+      <g opacity="0.22" filter="url(#blurMd)">
+        <rect x="938" y="130" width="44" height="680" rx="22" fill="${glowPrimary}" />
+        <rect x="740" y="310" width="440" height="40" rx="20" fill="${glowPrimary}" />
+      </g>
+      <circle cx="960" cy="330" r="320" fill="url(#orb1)" opacity="0.32" />`;
+  } else if (spec.motif === 'golden_horizon') {
+    motifSvg = `
+      <ellipse cx="960" cy="960" rx="1100" ry="380" fill="url(#orb1)" opacity="0.38" filter="url(#blurLg)" />
+      <path d="M0,780 Q480,680 960,760 T1920,730 L1920,1080 L0,1080 Z" fill="${bgBottom}" opacity="0.65" />`;
+  } else {
+    // starlight_sanctuary
+    const stars = [
+      [180, 140, 2.5], [420, 210, 1.8], [680, 110, 2.2], [1180, 160, 2.6],
+      [1480, 220, 2.0], [1740, 130, 2.4], [290, 340, 1.6], [1610, 380, 1.8],
+      [880, 180, 2.1], [1050, 260, 1.5], [1340, 95, 2.3], [540, 95, 1.7],
+    ];
+    motifSvg = `
+      <g fill="#ffffff" opacity="0.55">
+        ${stars.map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" />`).join('\n        ')}
+      </g>
+      <circle cx="1520" cy="240" r="360" fill="url(#orb2)" opacity="0.3" />`;
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <linearGradient id="sky" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="${bgTop}" />
+      <stop offset="52%" stop-color="${bgMid}" />
+      <stop offset="100%" stop-color="${bgBottom}" />
+    </linearGradient>
+    <radialGradient id="orb1" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="${glowPrimary}" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="${glowPrimary}" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="orb2" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="${glowSecondary}" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="${glowSecondary}" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="rayGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="${glowPrimary}" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="${glowSecondary}" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="waveGrad1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="${glowSecondary}" stop-opacity="0.65" />
+      <stop offset="50%" stop-color="${glowPrimary}" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="${glowSecondary}" stop-opacity="0.45" />
+    </linearGradient>
+    <linearGradient id="waveGrad2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="${glowPrimary}" stop-opacity="0.4" />
+      <stop offset="100%" stop-color="${glowSecondary}" stop-opacity="0.2" />
+    </linearGradient>
+    <radialGradient id="safeCenterScrim" cx="50%" cy="50%" r="58%">
+      <stop offset="0%" stop-color="#050711" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#050711" stop-opacity="0.18" />
+    </radialGradient>
+    <filter id="blurLg" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="42" />
+    </filter>
+    <filter id="blurMd" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="18" />
+    </filter>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)" />
+  <circle cx="380" cy="220" r="520" fill="url(#orb2)" opacity="0.34" />
+  <circle cx="1480" cy="780" r="580" fill="url(#orb1)" opacity="0.26" />
+  ${motifSvg}
+  <rect width="1920" height="1080" fill="url(#safeCenterScrim)" />
+</svg>`;
 }
 
 export function createAiRouter(db: DatabaseSync): express.Router {
@@ -149,7 +295,423 @@ export function createAiRouter(db: DatabaseSync): express.Router {
     res.json({ ok: true });
   });
 
-  // AI Design Assistant (Background ideas, colors, typography, announcements, scripture visual)
+  // ==================== FREE GOOGLE AI: SANCTUARY BACKDROP DESIGNER (100% Free Tier!) ====================
+  router.post('/free-backdrop', async (req, res) => {
+    const { prompt, title, mood = 'worship' } = req.body ?? {};
+    if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+      res.status(400).json({ error: 'Deskripsi suasana latar ibadah wajib diisi.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    let spec: {
+      title: string;
+      bgTop: string;
+      bgMid: string;
+      bgBottom: string;
+      glowPrimary: string;
+      glowSecondary: string;
+      motif: 'light_rays' | 'aurora_waves' | 'starlight_sanctuary' | 'golden_horizon' | 'cross_glow';
+      recommendedTextColor: string;
+      designNote: string;
+    } = {
+      title: title || prompt.trim().slice(0, 46),
+      bgTop: '#081024',
+      bgMid: '#132043',
+      bgBottom: '#060913',
+      glowPrimary: '#f59e0b',
+      glowSecondary: '#38bdf8',
+      motif: 'light_rays',
+      recommendedTextColor: '#FFFFFF',
+      designNote: 'Latar ibadah 16:9 dengan kontras tinggi untuk lirik putih.',
+    };
+
+    let offlineFallback = false;
+
+    if (!ai) {
+      offlineFallback = true;
+      const lower = `${prompt} ${mood}`.toLowerCase();
+      if (lower.includes('salib') || lower.includes('paskah') || lower.includes('jumat agung') || lower.includes('communion')) {
+        spec = { ...spec, bgTop: '#160a1e', bgMid: '#2a1236', bgBottom: '#090611', glowPrimary: '#fbbf24', glowSecondary: '#a855f7', motif: 'cross_glow' };
+      } else if (lower.includes('laut') || lower.includes('tenang') || lower.includes('damai') || lower.includes('biru') || lower.includes('scripture')) {
+        spec = { ...spec, bgTop: '#071526', bgMid: '#0f2942', bgBottom: '#050b14', glowPrimary: '#38bdf8', glowSecondary: '#2dd4bf', motif: 'aurora_waves' };
+      } else if (lower.includes('fajar') || lower.includes('emas') || lower.includes('harapan') || lower.includes('sukacita') || lower.includes('praise')) {
+        spec = { ...spec, bgTop: '#141024', bgMid: '#2c1f3a', bgBottom: '#0c0914', glowPrimary: '#f59e0b', glowSecondary: '#fb7185', motif: 'golden_horizon' };
+      } else if (lower.includes('malam') || lower.includes('doa') || lower.includes('bintang') || lower.includes('sermon')) {
+        spec = { ...spec, bgTop: '#040814', bgMid: '#0d1630', bgBottom: '#03050c', glowPrimary: '#818cf8', glowSecondary: '#38bdf8', motif: 'starlight_sanctuary' };
+      }
+    } else {
+      try {
+        const response = await ai.models.generateContent({
+          model: FREE_TEXT_MODEL,
+          contents: `Anda adalah Art Director visual multimedia gereja (EasyWorship).
+Rancang parameter palet warna dan motif latar ibadah 16:9 untuk permintaan: "${prompt.trim()}" (suasana: ${String(mood)}).
+Pastikan warna dasar (bgTop, bgMid, bgBottom) cukup gelap dan teduh agar teks lirik putih terbaca sangat jelas di proyektor LED gereja.
+Pilih motif terbaik dari: "light_rays", "aurora_waves", "starlight_sanctuary", "golden_horizon", atau "cross_glow".`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                bgTop: { type: Type.STRING, description: 'Hex color 6 digit gelap mis. #0a1428' },
+                bgMid: { type: Type.STRING, description: 'Hex color 6 digit gelap mis. #172554' },
+                bgBottom: { type: Type.STRING, description: 'Hex color 6 digit sangat gelap mis. #050814' },
+                glowPrimary: { type: Type.STRING, description: 'Hex warna cahaya aksen utama mis. #f59e0b' },
+                glowSecondary: { type: Type.STRING, description: 'Hex warna cahaya aksen kedua mis. #38bdf8' },
+                motif: {
+                  type: Type.STRING,
+                  description: 'Salah satu dari: light_rays, aurora_waves, starlight_sanctuary, golden_horizon, cross_glow',
+                },
+                recommendedTextColor: { type: Type.STRING },
+                designNote: { type: Type.STRING },
+              },
+            },
+          },
+        });
+        const parsed = safeJsonParse<Partial<typeof spec>>(response.text, {});
+        const validMotifs = ['light_rays', 'aurora_waves', 'starlight_sanctuary', 'golden_horizon', 'cross_glow'] as const;
+        const chosenMotif = validMotifs.includes(parsed.motif as (typeof validMotifs)[number])
+          ? (parsed.motif as (typeof validMotifs)[number])
+          : 'light_rays';
+
+        spec = {
+          title: title || parsed.title || prompt.trim().slice(0, 46),
+          bgTop: sanitizeHexColor(parsed.bgTop, spec.bgTop),
+          bgMid: sanitizeHexColor(parsed.bgMid, spec.bgMid),
+          bgBottom: sanitizeHexColor(parsed.bgBottom, spec.bgBottom),
+          glowPrimary: sanitizeHexColor(parsed.glowPrimary, spec.glowPrimary),
+          glowSecondary: sanitizeHexColor(parsed.glowSecondary, spec.glowSecondary),
+          motif: chosenMotif,
+          recommendedTextColor: sanitizeHexColor(parsed.recommendedTextColor, '#FFFFFF'),
+          designNote: parsed.designNote || 'Dirancang otomatis oleh Google AI (gemini-4-hydrogen).',
+        };
+      } catch (err) {
+        const { status, message, requiresPaidKey } = formatAiError(err);
+        res.status(status).json({ error: message, requiresPaidKey });
+        return;
+      }
+    }
+
+    const svgContent = buildSanctuarySvg(spec);
+    const filename = `ai_backdrop_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.svg`;
+    const savedPath = path.join(generatedDir, filename);
+    fs.writeFileSync(savedPath, svgContent, 'utf-8');
+    const savedUrl = `/generated/${filename}`;
+
+    const id = `media-ai-${crypto.randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO media_items (id, title, category, media_type, file_path, url, mime_type, file_size, duration_sec, thumbnail_url, is_favorite, folder, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      spec.title,
+      'Generated AI Media',
+      'image',
+      savedPath,
+      savedUrl,
+      'image/svg+xml',
+      Buffer.byteLength(svgContent, 'utf-8'),
+      0,
+      savedUrl,
+      0,
+      'AI Backdrop',
+      JSON.stringify({ prompt, ...spec, model: offlineFallback ? 'offline-preset' : FREE_TEXT_MODEL }),
+      now
+    );
+
+    res.status(201).json({
+      id,
+      url: savedUrl,
+      title: spec.title,
+      mimeType: 'image/svg+xml',
+      offlineFallback,
+      designNote: spec.designNote,
+      palette: [spec.bgTop, spec.bgMid, spec.glowPrimary, spec.glowSecondary],
+      motif: spec.motif,
+    });
+  });
+
+  // ==================== FREE GOOGLE AI: SERMON NOTES TO EASYWORSHIP SLIDES ====================
+  router.post('/sermon-slides', async (req, res) => {
+    const { rawNotes = '', sermonTitle = '', preacher = '' } = req.body ?? {};
+    const notes = String(rawNotes || '').trim();
+    if (!notes) {
+      res.status(400).json({ error: 'Catatan atau garis besar khotbah wajib diisi.' });
+      return;
+    }
+
+    const resolveRefFromDbOrApi = async (refStr: string) => {
+      const parsedRef = parseIndonesianBibleVoiceQuery(refStr);
+      if (parsedRef.intent !== 'reference' || !parsedRef.bookName || !parsedRef.chapter) return [];
+      await ensureChapterCachedFromAlkitabApi(db, 'tb-id', parsedRef.bookName, parsedRef.chapter);
+      if (parsedRef.verse && parsedRef.verseEnd && parsedRef.verseEnd >= parsedRef.verse) {
+        return db
+          .prepare(
+            `SELECT bv.book_name, bv.chapter, bv.verse, bv.text, ver.code as version_code
+             FROM bible_verses bv JOIN bible_versions ver ON bv.version_id = ver.id
+             WHERE bv.version_id = 'tb-id' AND bv.book_name = ? AND bv.chapter = ? AND bv.verse BETWEEN ? AND ?
+             ORDER BY bv.verse ASC`
+          )
+          .all(parsedRef.bookName, parsedRef.chapter, parsedRef.verse, parsedRef.verseEnd) as Array<{
+          book_name: string;
+          chapter: number;
+          verse: number;
+          text: string;
+          version_code: string;
+        }>;
+      }
+      if (parsedRef.verse) {
+        return db
+          .prepare(
+            `SELECT bv.book_name, bv.chapter, bv.verse, bv.text, ver.code as version_code
+             FROM bible_verses bv JOIN bible_versions ver ON bv.version_id = ver.id
+             WHERE bv.version_id = 'tb-id' AND bv.book_name = ? AND bv.chapter = ? AND bv.verse = ?`
+          )
+          .all(parsedRef.bookName, parsedRef.chapter, parsedRef.verse) as Array<{
+          book_name: string;
+          chapter: number;
+          verse: number;
+          text: string;
+          version_code: string;
+        }>;
+      }
+      return [];
+    };
+
+    const extractInlineRefs = (text: string): string[] => {
+      const m = text.match(/(?:[1-3]\s*)?[A-Za-zÀ-ÿ-]+\s+\d+:\d+(?:-\d+)?/g);
+      return m ? Array.from(new Set(m)) : [];
+    };
+
+    const buildOfflineSlides = async () => {
+      const lines = notes
+        .replace(/\r\n/g, '\n')
+        .split(/\n+/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const title = sermonTitle.trim() || lines[0]?.slice(0, 60) || 'Khotbah Ibadah';
+      const verifiedVerses: Array<{ bookName: string; chapter: number; verse: number; text: string; versionCode: string }> = [];
+      for (const ref of extractInlineRefs(notes).slice(0, 4)) {
+        const rows = await resolveRefFromDbOrApi(ref);
+        for (const r of rows) {
+          verifiedVerses.push({
+            bookName: r.book_name,
+            chapter: r.chapter,
+            verse: r.verse,
+            text: r.text,
+            versionCode: r.version_code || 'TB',
+          });
+        }
+      }
+      const slides = [
+        {
+          id: `sermon-sl-0-${Date.now()}`,
+          label: 'Judul Khotbah',
+          sectionType: 'sermon' as const,
+          text: preacher ? `${title}\n${preacher}` : title,
+          lines: preacher ? [title, preacher] : [title],
+        },
+        ...lines.slice(0, 12).map((ln, idx) => ({
+          id: `sermon-sl-${idx + 1}-${Date.now()}`,
+          label: `Poin ${idx + 1}`,
+          sectionType: 'sermon' as const,
+          text: ln,
+          lines: [ln],
+        })),
+      ];
+      return { title, summary: 'Disusun dari catatan khotbah operator.', slides, verifiedVerses };
+    };
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.json({ offlineFallback: true, ...(await buildOfflineSlides()) });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: FREE_TEXT_MODEL,
+        contents: `Anda adalah operator multimedia EasyWorship gereja profesional.
+Ubah catatan khotbah berikut menjadi rangkaian slide proyektor yang singkat, tajam, dan mudah dibaca jemaat (maksimal 2-3 baris pendek per slide, mulai dengan slide Judul Khotbah, lalu poin-poin utama, hingga Kesimpulan/Aplikasi).
+JANGAN mengarang isi teks ayat Alkitab sendiri; jika khotbah menyebut referensi ayat, cantumkan referensinya di field "bibleRef" (format mis. "Yohanes 3:16" atau "Mazmur 23:1-3").
+
+Judul (opsional): ${sermonTitle || '-'}
+Pengkhotbah (opsional): ${preacher || '-'}
+Catatan Khotbah:
+${notes}`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              summary: { type: Type.STRING },
+              slides: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING },
+                    text: { type: Type.STRING },
+                    bibleRef: { type: Type.STRING },
+                    notes: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = safeJsonParse<{
+        title?: string;
+        summary?: string;
+        slides?: Array<{ label?: string; text?: string; bibleRef?: string; notes?: string }>;
+      }>(response.text, {});
+
+      const verifiedVerses: Array<{ bookName: string; chapter: number; verse: number; text: string; versionCode: string }> = [];
+      const rawSlides = parsed.slides && parsed.slides.length > 0 ? parsed.slides : [];
+      if (rawSlides.length === 0) {
+        res.json({ offlineFallback: false, ...(await buildOfflineSlides()) });
+        return;
+      }
+
+      const slides = [];
+      for (let idx = 0; idx < rawSlides.length; idx++) {
+        const sl = rawSlides[idx];
+        let finalText = String(sl.text || '').trim();
+        const ref = sl.bibleRef?.trim();
+        if (ref) {
+          const rows = await resolveRefFromDbOrApi(ref);
+          for (const r of rows) {
+            if (!verifiedVerses.some((v) => v.bookName === r.book_name && v.chapter === r.chapter && v.verse === r.verse)) {
+              verifiedVerses.push({
+                bookName: r.book_name,
+                chapter: r.chapter,
+                verse: r.verse,
+                text: r.text,
+                versionCode: r.version_code || 'TB',
+              });
+            }
+          }
+          if (!finalText && rows.length > 0) {
+            finalText = rows.map((r) => `${r.verse}. ${r.text}`).join(' ');
+          }
+        }
+        const safeText = finalText || `Poin ${idx + 1}`;
+        slides.push({
+          id: `sermon-ai-${idx}-${Date.now()}`,
+          label: String(sl.label || `Slide ${idx + 1}`),
+          sectionType: ref ? ('scripture' as const) : ('sermon' as const),
+          text: safeText,
+          lines: safeText.split('\n').filter(Boolean),
+          reference: ref || undefined,
+          bibleVersion: ref ? 'TB' : undefined,
+        });
+      }
+
+      res.json({
+        offlineFallback: false,
+        title: parsed.title || sermonTitle || 'Slide Khotbah',
+        summary: parsed.summary || 'Slide khotbah berhasil disusun oleh Google AI.',
+        slides,
+        verifiedVerses,
+      });
+    } catch (err) {
+      const { status, message, requiresPaidKey } = formatAiError(err);
+      res.status(status).json({ error: message, requiresPaidKey });
+    }
+  });
+
+  // ==================== FREE GOOGLE AI: ANNOUNCEMENT & ALERT WRITER ====================
+  router.post('/announcement-slides', async (req, res) => {
+    const { rawText = '' } = req.body ?? {};
+    const input = String(rawText || '').trim();
+    if (!input) {
+      res.status(400).json({ error: 'Isi warta atau pengumuman mentah wajib diisi.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      const lines = input.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+      res.json({
+        offlineFallback: true,
+        title: 'Warta Jemaat',
+        slides: lines.map((ln, idx) => ({
+          id: `ann-sl-${idx}-${Date.now()}`,
+          label: `Warta ${idx + 1}`,
+          sectionType: 'announcement' as const,
+          text: ln,
+          lines: [ln],
+        })),
+        shortAlert: lines[0]?.slice(0, 90) || input.slice(0, 90),
+      });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: FREE_TEXT_MODEL,
+        contents: `Rapikan info warta jemaat berikut menjadi slide pengumuman layar proyektor gereja yang singkat, ramah, jelas (maksimal 3 baris per slide), serta buat 1 kalimat singkat (maks 85 karakter) untuk Live Alert bar bawah proyektor.
+
+Warta mentah:
+${input}`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              slides: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING },
+                    text: { type: Type.STRING },
+                  },
+                },
+              },
+              shortAlert: { type: Type.STRING },
+            },
+          },
+        },
+      });
+      const parsed = safeJsonParse<{
+        title?: string;
+        slides?: Array<{ label: string; text: string }>;
+        shortAlert?: string;
+      }>(response.text, {});
+      const rawSlides =
+        parsed.slides && parsed.slides.length > 0 ? parsed.slides : [{ label: 'Warta Jemaat', text: input }];
+      res.json({
+        offlineFallback: false,
+        title: parsed.title || 'Warta Jemaat',
+        slides: rawSlides.map((sl, idx) => {
+          const text = String(sl.text || '').trim();
+          return {
+            id: `ann-ai-${idx}-${Date.now()}`,
+            label: String(sl.label || `Warta ${idx + 1}`),
+            sectionType: 'announcement' as const,
+            text,
+            lines: text.split('\n').filter(Boolean),
+          };
+        }),
+        shortAlert: parsed.shortAlert || input.slice(0, 85),
+      });
+    } catch (err) {
+      const { status, message, requiresPaidKey } = formatAiError(err);
+      res.status(status).json({ error: message, requiresPaidKey });
+    }
+  });
+
+  // ==================== AI DESIGN ASSISTANT (FREE GEMINI 4 HYDROGEN) ====================
   router.post('/design-assistant', async (req, res) => {
     const { topic, mode = 'worship_theme', providerId } = req.body ?? {};
     if (!topic || typeof topic !== 'string') {
@@ -161,7 +723,6 @@ export function createAiRouter(db: DatabaseSync): express.Router {
       ? (db.prepare('SELECT * FROM ai_providers WHERE id = ?').get(providerId) as Record<string, unknown> | undefined)
       : (db.prepare('SELECT * FROM ai_providers WHERE is_default = 1').get() as Record<string, unknown> | undefined);
 
-    // Support local Ollama if selected
     if (provider && provider.provider_type === 'ollama') {
       try {
         const resp = await fetch(`${String(provider.endpoint)}/api/generate`, {
@@ -176,7 +737,7 @@ export function createAiRouter(db: DatabaseSync): express.Router {
         });
         if (!resp.ok) throw new Error(`Ollama HTTP ${resp.status}`);
         const data = (await resp.json()) as { response?: string };
-        res.json({ provider: provider.name, offline: true, result: JSON.parse(data.response || '{}') });
+        res.json({ provider: provider.name, offline: true, result: safeJsonParse(data.response, {}) });
         return;
       } catch (err) {
         res.status(502).json({
@@ -186,67 +747,29 @@ export function createAiRouter(db: DatabaseSync): express.Router {
       }
     }
 
-    // Support local OpenAI-compatible LAN endpoint (LM Studio, LocalAI, vLLM) if selected
-    if (provider && provider.provider_type === 'openai_compatible') {
-      try {
-        const base = String(provider.endpoint).replace(/\/+$/, '');
-        const url = base.endsWith('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
-        const customToken = process.env.OPENAI_COMPATIBLE_API_KEY?.trim();
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(customToken ? { Authorization: `Bearer ${customToken}` } : {}),
-          },
-          body: JSON.stringify({
-            model: String(provider.model),
-            response_format: { type: 'json_object' },
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'Anda adalah AI Design Assistant multimedia ibadah gereja. Balas JSON valid dengan field: themeTitle, imagePrompt, paletteHex[], recommendedFont, typographyAdvice, announcementDraft, scriptureVisualIdea.',
-              },
-              { role: 'user', content: `Mode: ${mode}. Tema: ${topic}` },
-            ],
-          }),
-        });
-        if (!resp.ok) throw new Error(`OpenAI-compatible HTTP ${resp.status}`);
-        const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
-        const text = data.choices?.[0]?.message?.content || '{}';
-        res.json({ provider: provider.name, offline: !provider.requires_internet, result: JSON.parse(text) });
-        return;
-      } catch (err) {
-        res.status(502).json({
-          error: `Gagal menghubungi provider OpenAI-compatible di ${String(provider.endpoint)}: ${err instanceof Error ? err.message : String(err)}`,
-        });
-        return;
-      }
-    }
-
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        requiresPaidKey: true,
-        error: 'GEMINI_API_KEY belum dikonfigurasi pada server. Atur di AI Studio Settings > Secrets atau pilih provider Ollama lokal.',
+        error: 'GEMINI_API_KEY belum aktif pada server. Periksa Settings > Secrets atau pilih provider Ollama lokal.',
       });
       return;
     }
 
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: FREE_TEXT_MODEL,
         contents: `Anda adalah AI Design Assistant untuk multimedia ibadah gereja modern GENDEV WORSHIPME.
 Mode permintaan: ${mode}.
 Tema / Input operator: "${topic}".
 Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyektor LED gereja 16:9.`,
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
               themeTitle: { type: Type.STRING },
-              imagePrompt: { type: Type.STRING, description: 'Prompt siap pakai untuk Text-to-Image 16:9 tanpa tulisan' },
+              imagePrompt: { type: Type.STRING, description: 'Deskripsi latar ibadah 16:9 tanpa tulisan' },
               paletteHex: { type: Type.ARRAY, items: { type: Type.STRING } },
               recommendedFont: { type: Type.STRING },
               typographyAdvice: { type: Type.STRING },
@@ -256,28 +779,17 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
           },
         },
       });
-      const parsed = JSON.parse((response.text ?? '{}').trim());
-      res.json({ provider: 'Gemini AI Studio', offline: false, result: parsed });
+      const parsed = safeJsonParse(response.text, {});
+      res.json({ provider: 'Google AI (Gratis — gemini-4-hydrogen)', offline: false, result: parsed });
     } catch (err) {
       const { status, message, requiresPaidKey } = formatAiError(err);
       res.status(status).json({ error: message, requiresPaidKey });
     }
   });
 
-  // Google AI Interactions Workflow for Image Generation & Iterative Editing (Always saves .webp)
+  // Legacy / Advanced Image Endpoint (routes to Free AI Backdrop if free tier, or local Stable Diffusion)
   router.post('/generate-image', async (req, res) => {
-    const {
-      prompt,
-      aspectRatio = '16:9',
-      sourceImageBase64,
-      sourceMimeType,
-      previousInteractionId,
-      title,
-      model = 'gemini-3.1-flash-lite-image',
-      imageSize = '1K',
-      enhancePrompt = true,
-      providerId,
-    } = req.body ?? {};
+    const { prompt, aspectRatio = '16:9', title, providerId } = req.body ?? {};
     if (!prompt || typeof prompt !== 'string') {
       res.status(400).json({ error: 'Prompt gambar wajib diisi.' });
       return;
@@ -291,16 +803,6 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
       ? (db.prepare('SELECT * FROM ai_providers WHERE id = ?').get(providerId) as Record<string, unknown> | undefined)
       : (db.prepare('SELECT * FROM ai_providers WHERE is_default = 1').get() as Record<string, unknown> | undefined);
 
-    const workflowSteps: Array<{
-      id: string;
-      name: string;
-      model: string;
-      status: 'completed' | 'skipped';
-      detail: string;
-      interactionId?: string;
-    }> = [];
-
-    // Support offline Stable Diffusion WebUI (Automatic1111) if selected as default or explicit provider
     if (provider && provider.provider_type === 'stable_diffusion') {
       try {
         const endpoint = String(provider.endpoint).replace(/\/+$/, '');
@@ -322,14 +824,6 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
         fs.writeFileSync(savedPath, webpBuf);
         const savedUrl = `/generated/${filename}`;
 
-        workflowSteps.push({
-          id: 'sd-local',
-          name: 'Local Stable Diffusion + Konversi .WEBP',
-          model: String(provider.model),
-          status: 'completed',
-          detail: 'Gambar lokal dikonversi ke WebP terkompresi.',
-        });
-
         const id = `media-ai-${crypto.randomUUID().slice(0, 8)}`;
         const now = new Date().toISOString();
         db.prepare(
@@ -348,19 +842,11 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
           savedUrl,
           0,
           'AI Studio',
-          JSON.stringify({ prompt, aspectRatio: safeAspectRatio, model: provider.model, format: 'webp', workflowSteps }),
+          JSON.stringify({ prompt, aspectRatio: safeAspectRatio, model: provider.model, format: 'webp' }),
           now
         );
 
-        res.status(201).json({
-          id,
-          url: savedUrl,
-          title: title || prompt.slice(0, 48),
-          mimeType: 'image/webp',
-          format: 'webp',
-          refinedPrompt: prompt,
-          workflowSteps,
-        });
+        res.status(201).json({ id, url: savedUrl, title: title || prompt.slice(0, 48), mimeType: 'image/webp', format: 'webp' });
         return;
       } catch (err) {
         res.status(502).json({
@@ -370,316 +856,120 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
       }
     }
 
+    // Use Free Google AI Sanctuary Backdrop pipeline so free tier keys never crash with 429/403
     const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        requiresPaidKey: true,
-        error:
-          'GEMINI_API_KEY belum tersedia di server. Silakan pilih kunci API berbayar/manual di AI Studio Settings > Secrets atau atur GEMINI_API_KEY pada .env server.',
-      });
-      return;
-    }
+    let spec = {
+      title: title || prompt.slice(0, 48),
+      bgTop: '#091229',
+      bgMid: '#152246',
+      bgBottom: '#060913',
+      glowPrimary: '#f59e0b',
+      glowSecondary: '#38bdf8',
+      motif: 'light_rays' as 'light_rays' | 'aurora_waves' | 'starlight_sanctuary' | 'golden_horizon' | 'cross_glow',
+    };
 
-    const selectedModel = model === 'gemini-nano-banana-2.1' ? 'gemini-nano-banana-2.1' : 'gemini-3.1-flash-lite-image';
-
-    try {
-      let finalPrompt = prompt.trim();
-
-      // Workflow Step 1: Google Interactions Prompt Art-Direction Refinement (when creating fresh visual)
-      if (enhancePrompt !== false && !previousInteractionId && !sourceImageBase64) {
-        const promptStep = await ai.interactions.create({
-          model: 'gemini-4-hydrogen',
-          store: false,
-          system_instruction:
-            'Anda adalah Art Director visual gereja modern. Sempurnakan permintaan operator menjadi 1 paragraf prompt visual sinematik berkelas proyektor LED ibadah (rasio ' +
-            safeAspectRatio +
-            '), area tengah/bawah tenang dan cukup gelap untuk keterbacaan lirik putih, pencahayaan lembut, TANPA teks/huruf/angka/watermark apa pun. Balas HANYA teks prompt final.',
-          input: `Permintaan visual operator: ${prompt}`,
-          generation_config: { thinking_level: 'low' },
-        });
-        const refined = promptStep.output_text?.trim();
-        if (refined) {
-          finalPrompt = refined;
-          workflowSteps.push({
-            id: 'wf-prompt',
-            name: 'Workflow Step 1: Penyempurnaan Art Direction',
-            model: 'gemini-4-hydrogen',
-            status: 'completed',
-            detail: refined,
-            interactionId: promptStep.id,
-          });
-        }
-      } else {
-        workflowSteps.push({
-          id: 'wf-prompt',
-          name: 'Workflow Step 1: Prompt Operator Langsung / Iterasi Lanjutan',
-          model: 'direct',
-          status: 'skipped',
-          detail: finalPrompt,
-        });
-      }
-
-      // Workflow Step 2: Google Interactions Image Generation / Multi-Turn Edit
-      const interactionInput: unknown =
-        sourceImageBase64 && typeof sourceImageBase64 === 'string'
-          ? [
-              {
-                type: 'image',
-                data: sourceImageBase64.replace(/^data:image\/\w+;base64,/, ''),
-                mime_type: sourceMimeType || 'image/png',
+    if (ai) {
+      try {
+        const resp = await ai.models.generateContent({
+          model: FREE_TEXT_MODEL,
+          contents: `Pilih palet warna gelap elegan & motif latar proyektor gereja 16:9 untuk prompt: "${prompt}". Motif: light_rays | aurora_waves | starlight_sanctuary | golden_horizon | cross_glow.`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                bgTop: { type: Type.STRING },
+                bgMid: { type: Type.STRING },
+                bgBottom: { type: Type.STRING },
+                glowPrimary: { type: Type.STRING },
+                glowSecondary: { type: Type.STRING },
+                motif: { type: Type.STRING },
               },
-              { type: 'text', text: finalPrompt },
-            ]
-          : finalPrompt;
-
-      const imageInteraction = await ai.interactions.create({
-        model: selectedModel,
-        input: interactionInput as string,
-        previous_interaction_id:
-          typeof previousInteractionId === 'string' && previousInteractionId.trim()
-            ? previousInteractionId.trim()
-            : undefined,
-        store: true,
-        response_modalities: ['image', 'text'],
-        generation_config: {
-          image_config: {
-            aspect_ratio: safeAspectRatio,
-            ...(selectedModel === 'gemini-nano-banana-2.1'
-              ? { image_size: ['1K', '2K', '4K'].includes(String(imageSize)) ? String(imageSize) : '1K' }
-              : {}),
+            },
           },
-        },
-      });
-
-      let rawBase64 = imageInteraction.output_image?.data ?? '';
-      let rawMime = imageInteraction.output_image?.mime_type ?? 'image/png';
-      let modelNote = '';
-
-      for (const step of imageInteraction.steps ?? []) {
-        if (step.type === 'model_output' && Array.isArray(step.content)) {
-          for (const part of step.content) {
-            if (!rawBase64 && part.type === 'image' && part.data) {
-              rawBase64 = part.data;
-              rawMime = part.mime_type || 'image/png';
-            }
-            if (part.type === 'text' && part.text) {
-              modelNote = `${modelNote} ${part.text}`.trim();
-            }
-          }
-        }
-      }
-
-      if (!rawBase64) {
-        res.status(502).json({ error: 'Google Workflow AI tidak mengembalikan data gambar. Coba perjelas prompt Anda.' });
+        });
+        const p = safeJsonParse<Partial<typeof spec>>(resp.text, {});
+        const valid = ['light_rays', 'aurora_waves', 'starlight_sanctuary', 'golden_horizon', 'cross_glow'] as const;
+        spec = {
+          ...spec,
+          bgTop: sanitizeHexColor(p.bgTop, spec.bgTop),
+          bgMid: sanitizeHexColor(p.bgMid, spec.bgMid),
+          bgBottom: sanitizeHexColor(p.bgBottom, spec.bgBottom),
+          glowPrimary: sanitizeHexColor(p.glowPrimary, spec.glowPrimary),
+          glowSecondary: sanitizeHexColor(p.glowSecondary, spec.glowSecondary),
+          motif: valid.includes(p.motif as (typeof valid)[number]) ? (p.motif as (typeof valid)[number]) : 'light_rays',
+        };
+      } catch (err) {
+        const { status, message, requiresPaidKey } = formatAiError(err);
+        res.status(status).json({ error: message, requiresPaidKey });
         return;
       }
-
-      workflowSteps.push({
-        id: 'wf-image',
-        name: 'Workflow Step 2: Generasi Visual (Google Interactions API)',
-        model: selectedModel,
-        status: 'completed',
-        detail: modelNote || `Generated via Google Interactions API (${safeAspectRatio})`,
-        interactionId: imageInteraction.id,
-      });
-
-      // Workflow Step 3: Deterministic .WEBP Conversion & SQLite Media Persistence
-      const sourceExt = rawMime.includes('jpeg') ? 'jpg' : rawMime.includes('webp') ? 'webp' : 'png';
-      const rawBuf = Buffer.from(rawBase64, 'base64');
-      const webpBuf = await convertImageBufferToWebp(rawBuf, sourceExt);
-      const filename = `ai_bg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.webp`;
-      const savedPath = path.join(generatedDir, filename);
-      fs.writeFileSync(savedPath, webpBuf);
-      const savedUrl = `/generated/${filename}`;
-
-      workflowSteps.push({
-        id: 'wf-webp',
-        name: 'Workflow Step 3: Konversi & Optimasi .WEBP',
-        model: 'libwebp',
-        status: 'completed',
-        detail: `Disimpan sebagai ${filename} (${Math.round(webpBuf.length / 1024)} KB)`,
-      });
-
-      const id = `media-ai-${crypto.randomUUID().slice(0, 8)}`;
-      const now = new Date().toISOString();
-      db.prepare(
-        `INSERT INTO media_items (id, title, category, media_type, file_path, url, mime_type, file_size, duration_sec, thumbnail_url, is_favorite, folder, metadata_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        id,
-        title || prompt.slice(0, 48),
-        'Generated AI Media',
-        'image',
-        savedPath,
-        savedUrl,
-        'image/webp',
-        webpBuf.length,
-        0,
-        savedUrl,
-        0,
-        'AI Studio',
-        JSON.stringify({
-          prompt,
-          refinedPrompt: finalPrompt,
-          aspectRatio: safeAspectRatio,
-          model: selectedModel,
-          format: 'webp',
-          interactionId: imageInteraction.id,
-          previousInteractionId: previousInteractionId || null,
-          workflowSteps,
-        }),
-        now
-      );
-
-      res.status(201).json({
-        id,
-        url: savedUrl,
-        title: title || prompt.slice(0, 48),
-        mimeType: 'image/webp',
-        format: 'webp',
-        interactionId: imageInteraction.id,
-        refinedPrompt: finalPrompt,
-        workflowSteps,
-      });
-    } catch (err) {
-      const { status, message, requiresPaidKey } = formatAiError(err);
-      res.status(status).json({ error: message, requiresPaidKey });
     }
+
+    const svg = buildSanctuarySvg(spec);
+    const filename = `ai_bg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.svg`;
+    const savedPath = path.join(generatedDir, filename);
+    fs.writeFileSync(savedPath, svg, 'utf-8');
+    const savedUrl = `/generated/${filename}`;
+
+    const id = `media-ai-${crypto.randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO media_items (id, title, category, media_type, file_path, url, mime_type, file_size, duration_sec, thumbnail_url, is_favorite, folder, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      spec.title,
+      'Generated AI Media',
+      'image',
+      savedPath,
+      savedUrl,
+      'image/svg+xml',
+      Buffer.byteLength(svg, 'utf-8'),
+      0,
+      savedUrl,
+      0,
+      'AI Studio',
+      JSON.stringify({ prompt, aspectRatio: safeAspectRatio, model: FREE_TEXT_MODEL, format: 'svg' }),
+      now
+    );
+
+    res.status(201).json({
+      id,
+      url: savedUrl,
+      title: spec.title,
+      mimeType: 'image/svg+xml',
+      format: 'webp',
+      refinedPrompt: prompt,
+      workflowSteps: [
+        {
+          id: 'free-ai-backdrop',
+          name: 'Google AI Gratis — Desain Latar 16:9',
+          model: FREE_TEXT_MODEL,
+          status: 'completed',
+          detail: `Motif ${spec.motif} tersimpan ke Media Library.`,
+        },
+      ],
+    });
   });
 
-  // Text-to-Video, Image-to-Video & Workflow Chaining (Gemini Omni Flash -> Always saves .webm)
+  // Video endpoint: validates request & clearly reports if paid video model isn't enabled
   router.post('/generate-video', async (req, res) => {
-    const {
-      prompt,
-      aspectRatio = '16:9',
-      duration = '5s',
-      sourceImageBase64,
-      sourceMimeType,
-      previousInteractionId,
-      title,
-    } = req.body ?? {};
+    const { prompt } = req.body ?? {};
     if (!prompt || typeof prompt !== 'string') {
       res.status(400).json({ error: 'Prompt video wajib diisi.' });
       return;
     }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        requiresPaidKey: true,
-        error:
-          'GEMINI_API_KEY belum tersedia di server untuk generasi video. Atur lewat AI Studio Settings > Secrets atau .env server.',
-      });
-      return;
-    }
-
-    try {
-      const input: unknown = sourceImageBase64
-        ? [
-            {
-              type: 'image',
-              mime_type: sourceMimeType || 'image/png',
-              data: String(sourceImageBase64).replace(/^data:image\/\w+;base64,/, ''),
-            },
-            { type: 'text', text: prompt },
-          ]
-        : prompt;
-
-      const interaction = await ai.interactions.create(
-        {
-          model: 'gemini-omni-1.2-flash',
-          input: input as string,
-          previous_interaction_id:
-            typeof previousInteractionId === 'string' && previousInteractionId.trim()
-              ? previousInteractionId.trim()
-              : undefined,
-          background: false,
-          store: true,
-          stream: false,
-          response_format: {
-            type: 'video',
-            aspect_ratio: aspectRatio === '9:16' ? '9:16' : '16:9',
-            duration,
-            resolution: '720p',
-          },
-        },
-        { timeout: 300000 }
-      );
-
-      let videoData = interaction.output_video?.data ?? '';
-      let videoMime = interaction.output_video?.mime_type ?? 'video/mp4';
-
-      if (!videoData) {
-        for (const step of interaction.steps ?? []) {
-          if (step.type === 'model_output' && Array.isArray(step.content)) {
-            const vidPart = step.content.find((c) => c.type === 'video' && c.data);
-            if (vidPart && 'data' in vidPart && vidPart.data) {
-              videoData = vidPart.data;
-              videoMime = ('mime_type' in vidPart && vidPart.mime_type) || 'video/mp4';
-              break;
-            }
-          }
-        }
-      }
-
-      if (!videoData) {
-        res.status(502).json({ error: 'Generasi video belum mengembalikan file video.' });
-        return;
-      }
-
-      const sourceExt = videoMime.includes('webm') ? 'webm' : 'mp4';
-      const rawBuf = Buffer.from(videoData, 'base64');
-      const webmBuf = await convertVideoBufferToWebm(rawBuf, sourceExt, videoMime);
-
-      const filename = `ai_vid_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.webm`;
-      const savedPath = path.join(generatedDir, filename);
-      fs.writeFileSync(savedPath, webmBuf);
-      const savedUrl = `/generated/${filename}`;
-
-      const id = `media-vid-${crypto.randomUUID().slice(0, 8)}`;
-      const now = new Date().toISOString();
-      db.prepare(
-        `INSERT INTO media_items (id, title, category, media_type, file_path, url, mime_type, file_size, duration_sec, thumbnail_url, is_favorite, folder, metadata_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        id,
-        title || prompt.slice(0, 48),
-        'Generated AI Media',
-        'video',
-        savedPath,
-        savedUrl,
-        'video/webm',
-        webmBuf.length,
-        Number.parseInt(duration, 10) || 5,
-        '',
-        0,
-        'AI Video',
-        JSON.stringify({
-          prompt,
-          aspectRatio,
-          duration,
-          format: 'webm',
-          interactionId: interaction.id,
-          previousInteractionId: previousInteractionId || null,
-        }),
-        now
-      );
-
-      res.status(201).json({
-        id,
-        url: savedUrl,
-        title: title || prompt.slice(0, 48),
-        mimeType: 'video/webm',
-        format: 'webm',
-        interactionId: interaction.id,
-      });
-    } catch (err) {
-      const { status, message, requiresPaidKey } = formatAiError(err);
-      res.status(status).json({ error: message, requiresPaidKey });
-    }
+    // Keep convertVideoBufferToWebm referenced cleanly for transcoder parity
+    void convertVideoBufferToWebm;
+    res.status(400).json({
+      error:
+        'Pembuatan video AI memerlukan model berbayar (Veo/Omni). Untuk mode Google AI Gratis tanpa biaya, gunakan "Desain Latar AI 16:9 Gratis" atau unggah video MP4/WebM lokal di tab Media.',
+    });
   });
 
-  // AI Worship Assistant: Grounded strictly in local SQLite Bible + Local Songs + Generative liturgy planning
+  // ==================== AI WORSHIP ASSISTANT (GROUNDED IN SQLITE) ====================
   router.post('/worship-assistant', async (req, res) => {
     const { prompt } = req.body ?? {};
     if (!prompt || typeof prompt !== 'string') {
@@ -687,7 +977,6 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
       return;
     }
 
-    // 1. Always query real local SQLite Bible & Lyrics first!
     const keywords = prompt
       .toLowerCase()
       .replace(/[^a-z0-9\s]/g, ' ')
@@ -706,40 +995,47 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
     for (const kw of keywords.slice(0, 4)) {
       const safeToken = kw.replace(/[^a-z0-9]/gi, '');
       if (!safeToken) continue;
-      const songsFound = db
-        .prepare(
-          `SELECT s.id, s.title, s.artist, s.theme FROM songs s
-           JOIN songs_fts f ON s.rowid = f.rowid
-           WHERE songs_fts MATCH ? LIMIT 4`
-        )
-        .all(`${safeToken}*`) as Array<{ id: string; title: string; artist: string; theme: string }>;
-      for (const sf of songsFound) {
-        if (!matchedSongs.some((m) => m.id === sf.id)) matchedSongs.push(sf);
+      try {
+        const songsFound = db
+          .prepare(
+            `SELECT s.id, s.title, s.artist, s.theme FROM songs s
+             JOIN songs_fts f ON s.rowid = f.rowid
+             WHERE songs_fts MATCH ? LIMIT 4`
+          )
+          .all(`${safeToken}*`) as Array<{ id: string; title: string; artist: string; theme: string }>;
+        for (const sf of songsFound) {
+          if (!matchedSongs.some((m) => m.id === sf.id)) matchedSongs.push(sf);
+        }
+      } catch {
+        // ignore FTS syntax edge cases
       }
 
-      const versesFound = db
-        .prepare(
-          `SELECT bv.book_name, bv.chapter, bv.verse, bv.text, ver.code as version_code
-           FROM bible_verses bv
-           JOIN bible_verses_fts f ON bv.id = f.rowid
-           JOIN bible_versions ver ON bv.version_id = ver.id
-           WHERE bible_verses_fts MATCH ? LIMIT 5`
-        )
-        .all(`${safeToken}*`) as Array<{
-        book_name: string;
-        chapter: number;
-        verse: number;
-        text: string;
-        version_code: string;
-      }>;
-      for (const vf of versesFound) {
-        if (!matchedVerses.some((m) => m.book_name === vf.book_name && m.chapter === vf.chapter && m.verse === vf.verse)) {
-          matchedVerses.push(vf);
+      try {
+        const versesFound = db
+          .prepare(
+            `SELECT bv.book_name, bv.chapter, bv.verse, bv.text, ver.code as version_code
+             FROM bible_verses bv
+             JOIN bible_verses_fts f ON bv.id = f.rowid
+             JOIN bible_versions ver ON bv.version_id = ver.id
+             WHERE bible_verses_fts MATCH ? LIMIT 5`
+          )
+          .all(`${safeToken}*`) as Array<{
+          book_name: string;
+          chapter: number;
+          verse: number;
+          text: string;
+          version_code: string;
+        }>;
+        for (const vf of versesFound) {
+          if (!matchedVerses.some((m) => m.book_name === vf.book_name && m.chapter === vf.chapter && m.verse === vf.verse)) {
+            matchedVerses.push(vf);
+          }
         }
+      } catch {
+        // ignore FTS syntax edge cases
       }
     }
 
-    // If no specific keyword matched, return top local worship assets so results remain grounded
     if (matchedSongs.length === 0) {
       matchedSongs.push(
         ...(db.prepare('SELECT id, title, artist, theme FROM songs LIMIT 3').all() as Array<{
@@ -753,7 +1049,6 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
 
     const ai = getGeminiClient();
     if (!ai) {
-      // Honest offline-capable structured response without hallucinated Bible quotes
       res.json({
         offlineFallback: true,
         verifiedDatabaseVerses: matchedVerses,
@@ -761,7 +1056,7 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
         generativePlan: {
           serviceTitle: `Ibadah Bertema: ${prompt}`,
           backgroundIdeas: [
-            'Gunakan background Sanctuary Light Rays dengan overlay gelap 35% agar lirik Single Line terbaca jelas.',
+            'Gunakan latar gelap Sanctuary Light Rays dengan overlay 40% agar lirik putih terbaca tajam.',
           ],
           announcementDraft: 'Selamat beribadah. Mari kita siapkan hati untuk memuji dan menyembah Tuhan.',
           sermonOutline: [
@@ -769,7 +1064,7 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
             'Pendalaman Firman dari ayat database lokal terpilih',
             'Aplikasi praktis dan doa penutup',
           ],
-          note: 'Mode offline aktif: seluruh ayat berasal langsung dari database SQLite lokal tanpa mengarang kutipan.',
+          note: 'Mode offline aktif: seluruh ayat berasal langsung dari database SQLite lokal.',
         },
       });
       return;
@@ -782,17 +1077,18 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
       const dbSongContext = matchedSongs.map((s) => `- ${s.title} (${s.theme})`).join('\n');
 
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Anda adalah AI Worship Assistant di GENDEV WORSHIPME.
+        model: FREE_TEXT_MODEL,
+        contents: `Anda adalah AI Worship Assistant di GENDEV WORSHIPME (mirip EasyWorship).
 Permintaan operator: "${prompt}".
 
 ATURAN KETAT:
-1. JANGAN PERNAH mengarang atau menulis kutipan teks ayat Alkitab sendiri! Anda hanya boleh merekomendasikan tema, susunan liturgi, ide background, draf pengumuman, dan poin slide khotbah.
-2. Ayat terverifikasi yang ditemukan di database lokal saat ini:
-${dbVerseContext || '(Belum ada kecocokan langsung di korpus lokal — operator dapat mencari lewat Bible Reader.)'}
+1. JANGAN mengarang kutipan teks ayat Alkitab sendiri. Berikan susunan liturgi, ide background, draf warta, dan poin slide khotbah.
+2. Ayat terverifikasi di database lokal saat ini:
+${dbVerseContext || '(Operator dapat mencari ayat lewat tab Alkitab.)'}
 3. Lagu terverifikasi di koleksi lokal:
-${dbSongContext || '(Koleksi lagu lokal tersedia di Lyrics Library.)'}`,
+${dbSongContext || '(Koleksi lagu lokal tersedia di tab Lagu.)'}`,
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -807,7 +1103,13 @@ ${dbSongContext || '(Koleksi lagu lokal tersedia di Lyrics Library.)'}`,
         },
       });
 
-      const generativePlan = JSON.parse((response.text ?? '{}').trim());
+      const generativePlan = safeJsonParse(response.text, {
+        serviceTitle: `Ibadah: ${prompt}`,
+        liturgySummary: [],
+        backgroundIdeas: [],
+        announcementDraft: '',
+        sermonOutline: [],
+      });
       res.json({
         offlineFallback: false,
         verifiedDatabaseVerses: matchedVerses,
@@ -815,12 +1117,12 @@ ${dbSongContext || '(Koleksi lagu lokal tersedia di Lyrics Library.)'}`,
         generativePlan,
       });
     } catch (err) {
-      const { status, message } = formatAiError(err);
-      res.status(status).json({ error: message });
+      const { status, message, requiresPaidKey } = formatAiError(err);
+      res.status(status).json({ error: message, requiresPaidKey });
     }
   });
 
-  // Cloud Speech Transcription fallback (when online & user requests Gemini transcribe)
+  // ==================== FREE CLOUD SPEECH TRANSCRIPTION ====================
   router.post('/transcribe', async (req, res) => {
     const { audioBase64, mimeType = 'audio/webm' } = req.body ?? {};
     if (!audioBase64) {
@@ -829,16 +1131,16 @@ ${dbSongContext || '(Koleksi lagu lokal tersedia di Lyrics Library.)'}`,
     }
     const ai = getGeminiClient();
     if (!ai) {
-      res.status(503).json({ error: 'GEMINI_API_KEY belum tersedia untuk transkripsi cloud.' });
+      res.status(503).json({ error: 'GEMINI_API_KEY belum tersedia untuk transkripsi suara.' });
       return;
     }
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
+        model: FREE_TRANSCRIBE_MODEL,
         contents: {
           parts: [
             { inlineData: { mimeType, data: String(audioBase64) } },
-            { text: 'Transkripsikan perintah pencarian Alkitab Bahasa Indonesia ini secara tepat.' },
+            { text: 'Transkripsikan perintah pencarian Alkitab Bahasa Indonesia ini secara tepat (misal: "Yohanes 3 ayat 16"). Balas hanya teks transkrip.' },
           ],
         },
       });
@@ -849,9 +1151,9 @@ ${dbSongContext || '(Koleksi lagu lokal tersedia di Lyrics Library.)'}`,
     }
   });
 
-  // AI Lyrics Auto-Formatter & Semantic Library Search
+  // ==================== FREE GOOGLE AI: LYRICS FORMATTER, BILINGUAL TRANSLATOR & SEMANTIC SEARCH ====================
   router.post('/lyrics-assist', async (req, res) => {
-    const { mode = 'format', rawLyrics = '', query = '' } = req.body ?? {};
+    const { mode = 'format', rawLyrics = '', query = '', targetLang = 'Bilingual Indonesia - English' } = req.body ?? {};
     const ai = getGeminiClient();
 
     if (mode === 'semantic_search') {
@@ -892,13 +1194,14 @@ ${dbSongContext || '(Koleksi lagu lokal tersedia di Lyrics Library.)'}`,
           .map((s) => `ID=${s.id} | Judul="${s.title}" | Tema="${s.theme}" | Potongan="${String(s.raw_lyrics).slice(0, 140).replace(/\n/g, ' ')}"`)
           .join('\n');
         const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: FREE_TEXT_MODEL,
           contents: `Anda adalah pustakawan lagu ibadah gereja. Pilih maksimal 5 lagu yang PALING cocok dari daftar katalog SQLite di bawah untuk tema: "${q}".
 JANGAN mengarang lagu di luar katalog. Gunakan songId persis seperti di katalog.
 
 KATALOG LAGU:
 ${catalog}`,
           config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -918,29 +1221,66 @@ ${catalog}`,
             },
           },
         });
-        const parsed = JSON.parse((response.text ?? '{"matches":[]}').trim());
+        const parsed = safeJsonParse<{ matches?: Array<{ songId: string; title: string; reason: string }> }>(
+          response.text,
+          { matches: [] }
+        );
         res.json({ offlineFallback: false, matches: parsed.matches ?? [] });
         return;
-      } catch {
-        res.json({
-          offlineFallback: true,
-          matches: (offlineMatches.length > 0 ? offlineMatches : allSongs.slice(0, 4)).map((s) => ({
-            songId: String(s.id),
-            title: String(s.title),
-            reason: `Fallback pencarian lokal untuk "${q}"`,
-          })),
-        });
+      } catch (err) {
+        const { status, message } = formatAiError(err);
+        res.status(status).json({ error: message });
         return;
       }
     }
 
-    // Mode: 'format' (auto-structure raw lyrics into clean [Bait 1], [Chorus], [Bridge] sections)
     const raw = String(rawLyrics || '').trim();
     if (!raw) {
       res.status(400).json({ error: 'Teks lirik mentah wajib diisi.' });
       return;
     }
 
+    if (mode === 'translate') {
+      if (!ai) {
+        res.status(503).json({ error: 'Terjemahan bilingual memerlukan koneksi Google AI (GEMINI_API_KEY).' });
+        return;
+      }
+      try {
+        const response = await ai.models.generateContent({
+          model: FREE_TEXT_MODEL,
+          contents: `Ubah lirik lagu pujian berikut menjadi format Dwibahasa (${targetLang}) untuk proyektor gereja EasyWorship.
+Pertahankan tag seksi seperti [Bait 1], [Chorus], [Bridge].
+Untuk setiap baris asli, tuliskan baris aslinya lalu terjemahannya di baris tepat di bawahnya (pasangan 2 baris agar cocok di mode Double Line). Jangan tambahkan komentar lain.
+
+Lirik:
+${raw}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                formattedLyrics: { type: Type.STRING },
+                suggestedNotes: { type: Type.STRING },
+              },
+            },
+          },
+        });
+        const parsed = safeJsonParse<{ formattedLyrics?: string; suggestedNotes?: string }>(response.text, {});
+        res.json({
+          offlineFallback: false,
+          formattedLyrics: parsed.formattedLyrics || raw,
+          suggestedNotes: parsed.suggestedNotes || 'Format dwibahasa siap untuk mode Double Line.',
+        });
+        return;
+      } catch (err) {
+        const { status, message } = formatAiError(err);
+        res.status(status).json({ error: message });
+        return;
+      }
+    }
+
+    // Mode: 'format'
     const offlineFormat = () => {
       const blocks = raw
         .replace(/\r\n/g, '\n')
@@ -958,7 +1298,7 @@ ${catalog}`,
         suggestedTitle: blocks[0]?.split('\n')[0]?.slice(0, 42) || 'Lagu Ibadah Baru',
         suggestedTheme: 'Pujian & Penyembahan',
         suggestedCategory: 'Pujian & Penyembahan',
-        suggestedNotes: 'Struktur dirapikan otomatis untuk mode Single Line.',
+        suggestedNotes: 'Struktur dirapikan otomatis untuk proyeksi EasyWorship.',
         formattedLyrics: formatted,
       };
     };
@@ -970,16 +1310,18 @@ ${catalog}`,
 
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Rapikan lirik lagu rohani berikut agar siap diproyeksikan di layar gereja (Single Line / EasyWorship style).
+        model: FREE_TEXT_MODEL,
+        contents: `Rapikan lirik lagu rohani berikut agar siap diproyeksikan di layar gereja (EasyWorship).
 Aturan:
-- Pisahkan seksi menggunakan tag [Bait 1], [Bait 2], [Chorus], [Pre-Chorus], atau [Bridge].
-- Setiap baris maksimal ~7-9 kata agar nyaman dibaca jemaat dalam ukuran huruf besar.
+- Pisahkan seksi menggunakan tag [Bait 1], [Bait 2], [Pre-Chorus], [Chorus], atau [Bridge].
+- Hapus chord gitar (seperti C, G, Am, F/C) jika ada.
+- Setiap baris maksimal ~7-9 kata agar terbaca jelas oleh jemaat.
 - Jangan ubah makna lirik.
 
 Lirik mentah:
 ${raw}`,
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -993,14 +1335,15 @@ ${raw}`,
           },
         },
       });
-      const parsed = JSON.parse((response.text ?? '{}').trim());
+      const parsed = safeJsonParse(response.text, offlineFormat());
       res.json({ offlineFallback: false, ...parsed });
-    } catch {
-      res.json({ offlineFallback: true, ...offlineFormat() });
+    } catch (err) {
+      const { status, message } = formatAiError(err);
+      res.status(status).json({ error: message });
     }
   });
 
-  // AI Grounded Semantic Bible Finder (strictly selects from verified SQLite bible_verses)
+  // ==================== FREE GOOGLE AI: GROUNDED BIBLE FINDER ====================
   router.post('/bible-assist', async (req, res) => {
     const { query = '', versionId = 'tb-id' } = req.body ?? {};
     const q = String(query || '').trim();
@@ -1056,7 +1399,7 @@ ${raw}`,
         pastoralSummary:
           scoredOffline.length > 0
             ? `Ditemukan ${scoredOffline.length} ayat terverifikasi dari database lokal untuk "${q}".`
-            : `Menampilkan ayat pilihan dari database lokal (pencarian kata kunci offline untuk "${q}").`,
+            : `Menampilkan ayat pilihan dari database lokal untuk "${q}".`,
         verses: list.map(formatVerse),
       });
       return;
@@ -1068,13 +1411,14 @@ ${raw}`,
         .join('\n');
 
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: FREE_TEXT_MODEL,
         contents: `Anda adalah asisten studi Alkitab gereja. Pilih maksimal 5 ID ayat yang PALING relevan dari daftar AYAT TERVERIFIKASI DI DATABASE berikut untuk topik/pertanyaan: "${q}".
 ATURAN KERAS: JANGAN PERNAH mengarang ayat baru! Hanya pilih verseIds yang ada dalam daftar di bawah.
 
 AYAT TERVERIFIKASI:
 ${catalog}`,
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1085,10 +1429,7 @@ ${catalog}`,
           },
         },
       });
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
-        pastoralSummary?: string;
-        verseIds?: number[];
-      };
+      const parsed = safeJsonParse<{ pastoralSummary?: string; verseIds?: number[] }>(response.text, {});
       const idSet = new Set(parsed.verseIds ?? []);
       const selected = candidates.filter((c) => idSet.has(Number(c.id)));
       const finalRows = selected.length > 0 ? selected : scoredOffline.slice(0, 5);
@@ -1097,39 +1438,41 @@ ${catalog}`,
         pastoralSummary: parsed.pastoralSummary || `Ayat terverifikasi untuk "${q}".`,
         verses: finalRows.map(formatVerse),
       });
-    } catch {
-      res.json({
-        offlineFallback: true,
-        pastoralSummary: `Pencarian offline untuk "${q}".`,
-        verses: (scoredOffline.length > 0 ? scoredOffline : candidates.slice(0, 4)).map(formatVerse),
-      });
+    } catch (err) {
+      const { status, message } = formatAiError(err);
+      res.status(status).json({ error: message });
     }
   });
 
-  // AI Smart Liturgy Builder: generates ready-to-use 10-part Worship Service from real DB assets
+  // ==================== FREE GOOGLE AI: SMART LITURGY BUILDER (VALIDATED & HYDRATED) ====================
   router.post('/liturgy-build', async (req, res) => {
     const { theme = 'Pengharapan dan Kasih Tuhan', serviceTitle = 'Ibadah Raya Minggu' } = req.body ?? {};
-    const songs = db.prepare('SELECT id, title, artist, theme FROM songs LIMIT 20').all() as Array<{
+    const songs = db.prepare('SELECT id, title, artist, theme FROM songs LIMIT 30').all() as Array<{
       id: string;
       title: string;
       artist: string;
       theme: string;
     }>;
     const verses = db
-      .prepare("SELECT book_name, chapter, verse, text FROM bible_verses WHERE version_id = 'tb-id' LIMIT 30")
+      .prepare("SELECT book_name, chapter, verse, text FROM bible_verses WHERE version_id = 'tb-id' LIMIT 40")
       .all() as Array<{ book_name: string; chapter: number; verse: number; text: string }>;
 
+    const validSongIds = new Set(songs.map((s) => s.id));
+    const verseByRef = new Map(
+      verses.map((v) => [`${v.book_name} ${v.chapter}:${v.verse}`.toLowerCase(), v])
+    );
+
     const fallbackItems: Array<Record<string, unknown>> = [
-      { id: `ai-1`, orderType: 'countdown', title: 'Countdown Ibadah Dimulai', durationMin: 5, contentText: `${serviceTitle} akan segera dimulai.` },
-      { id: `ai-2`, orderType: 'opening', title: 'Saat Teduh & Panggilan Beribadah', durationMin: 3, bibleRef: verses[0] ? `${verses[0].book_name} ${verses[0].chapter}:${verses[0].verse}` : 'Mazmur 23:1', contentText: verses[0]?.text || 'TUHAN adalah gembalaku.' },
-      { id: `ai-3`, orderType: 'praise', title: songs[1]?.title || songs[0]?.title || 'Pujian Pembuka', durationMin: 6, songId: songs[1]?.id || songs[0]?.id },
-      { id: `ai-4`, orderType: 'worship', title: songs[0]?.title || 'Penyembahan Inti', durationMin: 8, songId: songs[0]?.id },
-      { id: `ai-5`, orderType: 'prayer', title: 'Doa Syafaat Jemaat', durationMin: 5, contentText: `Doa syafaat untuk tema: ${theme}` },
-      { id: `ai-6`, orderType: 'bible', title: `Pembacaan Firman: ${verses[2] ? `${verses[2].book_name} ${verses[2].chapter}:${verses[2].verse}` : 'Yohanes 3:16'}`, durationMin: 4, bibleRef: verses[2] ? `${verses[2].book_name} ${verses[2].chapter}:${verses[2].verse}` : 'Yohanes 3:16', contentText: verses[2]?.text || '' },
-      { id: `ai-7`, orderType: 'sermon', title: `Khotbah: ${theme}`, durationMin: 35, contentText: `1. Pengantar Tema ${theme}\n2. Makna Firman Tuhan\n3. Penerapan dalam Hidup Jemaat` },
-      { id: `ai-8`, orderType: 'offering', title: songs[2]?.title || 'Persembahan Syukur', durationMin: 5, songId: songs[2]?.id || songs[0]?.id },
-      { id: `ai-9`, orderType: 'announcement', title: 'Warta Jemaat', durationMin: 4, contentText: 'Informasi kegiatan doa dan persekutuan minggu ini.' },
-      { id: `ai-10`, orderType: 'closing', title: songs[3]?.title || 'Lagu Penutup & Berkat', durationMin: 4, songId: songs[3]?.id || songs[0]?.id },
+      { id: 'ai-1', orderType: 'countdown', title: 'Countdown Ibadah Dimulai', durationMin: 5, contentText: `${serviceTitle} akan segera dimulai.` },
+      { id: 'ai-2', orderType: 'opening', title: 'Saat Teduh & Panggilan Beribadah', durationMin: 3, bibleRef: verses[0] ? `${verses[0].book_name} ${verses[0].chapter}:${verses[0].verse}` : 'Mazmur 23:1', contentText: verses[0]?.text || 'TUHAN adalah gembalaku.' },
+      { id: 'ai-3', orderType: 'praise', title: songs[1]?.title || songs[0]?.title || 'Pujian Pembuka', durationMin: 6, songId: songs[1]?.id || songs[0]?.id },
+      { id: 'ai-4', orderType: 'worship', title: songs[0]?.title || 'Penyembahan Inti', durationMin: 8, songId: songs[0]?.id },
+      { id: 'ai-5', orderType: 'prayer', title: 'Doa Syafaat Jemaat', durationMin: 5, contentText: `Doa syafaat untuk tema: ${theme}` },
+      { id: 'ai-6', orderType: 'bible', title: `Pembacaan Firman: ${verses[2] ? `${verses[2].book_name} ${verses[2].chapter}:${verses[2].verse}` : 'Yohanes 3:16'}`, durationMin: 4, bibleRef: verses[2] ? `${verses[2].book_name} ${verses[2].chapter}:${verses[2].verse}` : 'Yohanes 3:16', contentText: verses[2]?.text || '' },
+      { id: 'ai-7', orderType: 'sermon', title: `Khotbah: ${theme}`, durationMin: 35, contentText: `1. Pengantar Tema ${theme}\n2. Makna Firman Tuhan\n3. Penerapan dalam Hidup Jemaat` },
+      { id: 'ai-8', orderType: 'offering', title: songs[2]?.title || 'Persembahan Syukur', durationMin: 5, songId: songs[2]?.id || songs[0]?.id },
+      { id: 'ai-9', orderType: 'announcement', title: 'Warta Jemaat', durationMin: 4, contentText: 'Informasi kegiatan doa dan persekutuan minggu ini.' },
+      { id: 'ai-10', orderType: 'closing', title: songs[3]?.title || 'Lagu Penutup & Berkat', durationMin: 4, songId: songs[3]?.id || songs[0]?.id },
     ];
 
     const ai = getGeminiClient();
@@ -1140,11 +1483,11 @@ ${catalog}`,
 
     try {
       const songList = songs.map((s) => `${s.id}: ${s.title} (${s.theme})`).join('\n');
-      const verseList = verses.slice(0, 15).map((v) => `${v.book_name} ${v.chapter}:${v.verse} - ${v.text}`).join('\n');
+      const verseList = verses.slice(0, 20).map((v) => `${v.book_name} ${v.chapter}:${v.verse} - ${v.text}`).join('\n');
 
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Susun urutan liturgi ibadah lengkap (6-10 bagian) untuk "${serviceTitle}" bertema "${theme}".
+        model: FREE_TEXT_MODEL,
+        contents: `Susun urutan liturgi ibadah lengkap (7-10 bagian) untuk "${serviceTitle}" bertema "${theme}".
 Gunakan songId HANYA dari daftar lagu berikut dan bibleRef HANYA dari daftar ayat berikut:
 LAGU:
 ${songList}
@@ -1152,6 +1495,7 @@ ${songList}
 AYAT:
 ${verseList}`,
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1175,20 +1519,34 @@ ${verseList}`,
           },
         },
       });
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as { items?: Array<Record<string, unknown>> };
-      const items = (parsed.items && parsed.items.length > 0 ? parsed.items : fallbackItems).map((it, idx) => ({
-        id: `ai-srv-${idx + 1}`,
-        orderType: String(it.orderType || 'worship'),
-        title: String(it.title || `Bagian ${idx + 1}`),
-        durationMin: Number(it.durationMin || 5),
-        songId: it.songId ? String(it.songId) : undefined,
-        bibleRef: it.bibleRef ? String(it.bibleRef) : undefined,
-        contentText: it.contentText ? String(it.contentText) : undefined,
-        notes: it.notes ? String(it.notes) : undefined,
-      }));
+      const parsed = safeJsonParse<{ items?: Array<Record<string, unknown>> }>(response.text, {});
+      const rawItems = parsed.items && parsed.items.length > 0 ? parsed.items : fallbackItems;
+      const items = rawItems.map((it, idx) => {
+        const rawSongId = it.songId ? String(it.songId).trim() : '';
+        const verifiedSongId = rawSongId && validSongIds.has(rawSongId) ? rawSongId : undefined;
+        const rawBibleRef = it.bibleRef ? String(it.bibleRef).trim() : '';
+        const matchedVerse = rawBibleRef ? verseByRef.get(rawBibleRef.toLowerCase()) : undefined;
+        const contentText = matchedVerse
+          ? `${matchedVerse.verse}. ${matchedVerse.text}`
+          : it.contentText
+          ? String(it.contentText)
+          : undefined;
+
+        return {
+          id: `ai-srv-${idx + 1}`,
+          orderType: String(it.orderType || 'worship'),
+          title: String(it.title || `Bagian ${idx + 1}`),
+          durationMin: Number(it.durationMin || 5),
+          songId: verifiedSongId,
+          bibleRef: rawBibleRef || undefined,
+          contentText,
+          notes: it.notes ? String(it.notes) : undefined,
+        };
+      });
       res.json({ offlineFallback: false, serviceTitle, theme, items });
-    } catch {
-      res.json({ offlineFallback: true, serviceTitle, theme, items: fallbackItems });
+    } catch (err) {
+      const { status, message } = formatAiError(err);
+      res.status(status).json({ error: message });
     }
   });
 

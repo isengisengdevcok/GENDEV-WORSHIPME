@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { SlideContent, TypographyConfig } from '@/src/types';
 import { computeDynamicLayout } from '@/src/utils/dynamicLyrics';
 
@@ -9,8 +9,12 @@ interface SlideCanvasProps {
   typography: TypographyConfig;
   isBlackScreen?: boolean;
   isClearScreen?: boolean;
+  isLogoScreen?: boolean;
   isEmergencyScreen?: boolean;
+  churchName?: string;
   emergencyMessage?: string;
+  alertMessage?: string;
+  alertVisible?: boolean;
   scale?: number; // Scale factor relative to 1920x1080 virtual stage
   className?: string;
   activeMediaUrl?: string | null;
@@ -26,8 +30,12 @@ export function SlideCanvas({
   typography,
   isBlackScreen = false,
   isClearScreen = false,
+  isLogoScreen = false,
   isEmergencyScreen = false,
+  churchName = 'Gereja Kristen Modern',
   emergencyMessage = '',
+  alertMessage = '',
+  alertVisible = false,
   scale = 1,
   className = '',
   activeMediaUrl,
@@ -36,13 +44,27 @@ export function SlideCanvas({
   mediaVolume = 1,
 }: SlideCanvasProps) {
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
-  const bgUrl = activeMediaUrl && activeMediaType !== 'audio'
-    ? activeMediaUrl
-    : slide?.backgroundUrl || fallbackBackgroundUrl || '/src/assets/images/bg_worship_light_rays_1795844114752.jpg';
-  const bgType = activeMediaUrl && activeMediaType === 'video'
-    ? 'video'
-    : slide?.backgroundType || fallbackBackgroundType;
+  const [imgFailed, setImgFailed] = useState(false);
+
+  // Item-level background (fallbackBackgroundUrl) takes priority when slide doesn't define a custom override,
+  // and routed active media always takes highest priority.
+  const bgUrl =
+    activeMediaUrl && activeMediaType !== 'audio'
+      ? activeMediaUrl
+      : fallbackBackgroundUrl || slide?.backgroundUrl || '/src/assets/images/bg_worship_light_rays_1795844114752.jpg';
+
+  const bgType =
+    activeMediaUrl && activeMediaType === 'video'
+      ? 'video'
+      : fallbackBackgroundUrl
+      ? fallbackBackgroundType
+      : slide?.backgroundType || fallbackBackgroundType;
+
   const isRoutedVideo = Boolean(activeMediaUrl && activeMediaType === 'video');
+
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [bgUrl]);
 
   React.useEffect(() => {
     const vid = videoRef.current;
@@ -75,7 +97,7 @@ export function SlideCanvas({
     [displayText, typography]
   );
 
-  const scaledFontPx = Math.max(11, Math.round(layout.fontSize * scale));
+  const scaledFontPx = Math.max(10, Math.round(layout.fontSize * scale));
   const safePadPct = typography.safeAreaPaddingPct ?? 8;
 
   const justifyContent =
@@ -107,7 +129,7 @@ export function SlideCanvas({
 
   return (
     <div
-      className={`relative w-full h-full bg-[#070910] overflow-hidden select-none ${className}`}
+      className={`relative w-full h-full bg-gradient-to-br from-[#0b1021] via-[#131a35] to-[#080b14] overflow-hidden select-none ${className}`}
       style={{ backgroundColor: slide?.backgroundColor || '#070910' }}
     >
       {/* Background layer */}
@@ -122,11 +144,12 @@ export function SlideCanvas({
           playsInline
           className="absolute inset-0 w-full h-full object-cover"
         />
-      ) : bgType !== 'color' && bgUrl ? (
+      ) : bgType !== 'color' && bgUrl && !imgFailed ? (
         <img
           src={bgUrl}
           alt={slide?.label || 'Latar Ibadah'}
           referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
           className="absolute inset-0 w-full h-full object-cover"
         />
       ) : null}
@@ -135,20 +158,34 @@ export function SlideCanvas({
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
-          backgroundColor: `rgba(5, 7, 15, ${typography.backgroundOverlayOpacity ?? 0.35})`,
+          backgroundColor: `rgba(5, 7, 15, ${typography.backgroundOverlayOpacity ?? 0.38})`,
         }}
       />
 
-      {/* Emergency Screen Banner */}
-      {isEmergencyScreen ? (
-        <div className="relative z-10 w-full h-full flex items-center justify-center p-8 bg-black/85">
-          <div className="max-w-4xl text-center">
+      {/* EasyWorship Logo Screen or Emergency Screen */}
+      {isLogoScreen || isEmergencyScreen ? (
+        <div className="relative z-10 w-full h-full flex flex-col items-center justify-center p-6 bg-black/45 backdrop-blur-[2px]">
+          <div className="max-w-4xl text-center space-y-2">
             <p
-              className="font-display font-bold text-amber-300 leading-tight"
-              style={{ fontSize: `${Math.max(16, Math.round(64 * scale))}px` }}
+              className="font-display font-bold text-white tracking-tight leading-tight"
+              style={{
+                fontSize: `${Math.max(14, Math.round(76 * scale))}px`,
+                textShadow: '0 4px 24px rgba(0,0,0,0.85)',
+              }}
             >
-              {emergencyMessage || 'Harap Tenang — Penyesuaian Teknis Ibadah'}
+              {isEmergencyScreen && emergencyMessage ? emergencyMessage : churchName}
             </p>
+            {isLogoScreen && !isEmergencyScreen && (
+              <p
+                className="font-sans font-medium text-amber-200/90 tracking-wide"
+                style={{
+                  fontSize: `${Math.max(9, Math.round(30 * scale))}px`,
+                  textShadow: '0 2px 12px rgba(0,0,0,0.85)',
+                }}
+              >
+                Selamat Datang di Ibadah — Tuhan Yesus Memberkati
+              </p>
+            )}
           </div>
         </div>
       ) : !isClearScreen && slide ? (
@@ -158,11 +195,12 @@ export function SlideCanvas({
           style={{
             justifyContent,
             padding: `${safePadPct}%`,
+            paddingBottom: alertVisible && alertMessage ? `${Math.max(safePadPct, 12)}%` : `${safePadPct}%`,
             textAlign,
           }}
         >
           <div
-            className="w-full rounded-2xl px-4 py-2"
+            className="w-full rounded-xl px-4 py-2"
             style={{
               backgroundColor:
                 typography.textBackgroundOpacity > 0
@@ -186,7 +224,7 @@ export function SlideCanvas({
                     color: typography.textColor,
                     opacity: isProgressivePrev ? 0.55 : 1,
                     textShadow: typography.textShadow
-                      ? `0 ${Math.max(2, Math.round(4 * scale))}px ${Math.max(6, Math.round(18 * scale))}px rgba(0,0,0,0.85)`
+                      ? `0 ${Math.max(2, Math.round(4 * scale))}px ${Math.max(6, Math.round(18 * scale))}px rgba(0,0,0,0.9)`
                       : 'none',
                     WebkitTextStroke: typography.textOutline
                       ? `${Math.max(1, Math.round(2 * scale))}px ${typography.outlineColor}`
@@ -201,9 +239,9 @@ export function SlideCanvas({
 
             {slide.reference && (
               <p
-                className="mt-3 font-medium text-cyan-200/95 tracking-wide"
+                className="mt-3 font-medium text-amber-200/95 tracking-wide"
                 style={{
-                  fontSize: `${Math.max(10, Math.round(32 * scale))}px`,
+                  fontSize: `${Math.max(9, Math.round(32 * scale))}px`,
                   textShadow: '0 2px 10px rgba(0,0,0,0.9)',
                 }}
               >
@@ -214,6 +252,24 @@ export function SlideCanvas({
           </div>
         </div>
       ) : null}
+
+      {/* EasyWorship Live Alert / Lower-Third Bar (overlays cleanly without interrupting lyrics) */}
+      {alertVisible && alertMessage.trim() && (
+        <div
+          className="absolute inset-x-0 bottom-0 z-20 bg-slate-950/90 border-t border-amber-400/60 px-6 flex items-center justify-center"
+          style={{
+            paddingTop: `${Math.max(4, Math.round(16 * scale))}px`,
+            paddingBottom: `${Math.max(4, Math.round(16 * scale))}px`,
+          }}
+        >
+          <p
+            className="font-display font-semibold text-amber-200 text-center truncate"
+            style={{ fontSize: `${Math.max(9, Math.round(34 * scale))}px` }}
+          >
+            {alertMessage}
+          </p>
+        </div>
+      )}
     </div>
   );
 }

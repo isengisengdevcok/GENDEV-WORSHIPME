@@ -10,6 +10,7 @@ import type {
   MediaItem,
   PlaylistItem,
   RemoteDevice,
+  SlideContent,
   Song,
   StageState,
   VoiceModelInfo,
@@ -78,6 +79,18 @@ export const api = {
     ),
   searchBible: (q: string, versionId = '') =>
     request<BibleVerse[]>(`/api/bible/search?q=${encodeURIComponent(q)}&versionId=${encodeURIComponent(versionId)}`),
+  syncBibleBook: (versionId: string, bookName: string) =>
+    request<{
+      ok: boolean;
+      versionId: string;
+      bookName: string;
+      chaptersTotal: number;
+      chaptersSynced: number;
+      source: string;
+    }>('/api/bible/sync-book', {
+      method: 'POST',
+      body: JSON.stringify({ versionId, bookName }),
+    }),
   validateBibleImport: (filename: string, content: string) =>
     request<BibleImportValidationReport>('/api/bible/import/validate', {
       method: 'POST',
@@ -282,7 +295,12 @@ export const api = {
         note?: string;
       };
     }>('/api/ai/worship-assistant', { method: 'POST', body: JSON.stringify({ prompt }) }),
-  runAiLyricsAssist: (payload: { mode: 'format' | 'semantic_search'; rawLyrics?: string; query?: string }) =>
+  runAiLyricsAssist: (payload: {
+    mode: 'format' | 'semantic_search' | 'translate';
+    rawLyrics?: string;
+    query?: string;
+    targetLang?: string;
+  }) =>
     request<{
       offlineFallback: boolean;
       suggestedTitle?: string;
@@ -292,6 +310,32 @@ export const api = {
       formattedLyrics?: string;
       matches?: Array<{ songId: string; title: string; reason: string }>;
     }>('/api/ai/lyrics-assist', { method: 'POST', body: JSON.stringify(payload) }),
+  generateFreeBackdrop: (payload: { prompt: string; title?: string; mood?: string }) =>
+    request<{
+      id: string;
+      url: string;
+      title: string;
+      mimeType: string;
+      offlineFallback: boolean;
+      designNote: string;
+      palette: string[];
+      motif: string;
+    }>('/api/ai/free-backdrop', { method: 'POST', body: JSON.stringify(payload) }),
+  buildSermonSlides: (rawNotes: string, sermonTitle = '', preacher = '') =>
+    request<{
+      offlineFallback: boolean;
+      title: string;
+      summary: string;
+      slides: SlideContent[];
+      verifiedVerses: Array<{ bookName: string; chapter: number; verse: number; text: string; versionCode: string }>;
+    }>('/api/ai/sermon-slides', { method: 'POST', body: JSON.stringify({ rawNotes, sermonTitle, preacher }) }),
+  buildAnnouncementSlides: (rawText: string) =>
+    request<{
+      offlineFallback: boolean;
+      title: string;
+      slides: SlideContent[];
+      shortAlert: string;
+    }>('/api/ai/announcement-slides', { method: 'POST', body: JSON.stringify({ rawText }) }),
   runAiBibleAssist: (query: string, versionId = 'tb-id') =>
     request<{
       offlineFallback: boolean;

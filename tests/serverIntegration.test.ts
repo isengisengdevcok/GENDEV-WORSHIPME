@@ -13,6 +13,11 @@ import {
   isWebpBuffer,
   resolveFfmpegBinary,
 } from '../server/mediaTranscoder';
+import {
+  ALKITAB_MOBI_BOOK_SLUGS,
+  parseAlkitabMobiChapterHtml,
+  resolveAlkitabVersionSlug,
+} from '../server/alkitabApi';
 
 let baseUrl = '';
 let wsUrl = '';
@@ -334,5 +339,57 @@ describe('GENDEV WORSHIPME Server & SQLite Integration', () => {
 
     const badVid = await api('/api/ai/generate-video', { method: 'POST', body: JSON.stringify({}) });
     expect(badVid.status).toBe(400);
+  });
+
+  it('parses sonnylazuardi/alkitab-api (alkitab.mobi) HTML cleanly and supports Bible range search & Free AI tools', async () => {
+    expect(Object.keys(ALKITAB_MOBI_BOOK_SLUGS).length).toBe(66);
+    expect(ALKITAB_MOBI_BOOK_SLUGS[44]).toBe('Kis');
+    expect(resolveAlkitabVersionSlug('tb-id')).toBe('tb');
+    expect(resolveAlkitabVersionSlug('kjv-en')).toBe('av');
+    expect(resolveAlkitabVersionSlug('../../evil')).toBeNull();
+
+    const sampleHtml = `
+      <p><span class="paragraphtitle">Kasih Allah</span></p>
+      <p><span class="reftext"><a name="v16" href="/tb/Yoh/3/16/">16</a></span> <span data-begin="0">Karena begitu besar kasih Allah akan dunia ini&quot;</span></p>
+      <p><span class="reftext"><a name="v17" href="/av/Yoh/3/17/">17</a></span>For God sent not his Son into the world</p>
+    `;
+    const parsed = parseAlkitabMobiChapterHtml(sampleHtml);
+    expect(parsed.length).toBe(2);
+    expect(parsed[0].verse).toBe(16);
+    expect(parsed[0].text).toContain('Karena begitu besar kasih Allah');
+    expect(parsed[1].verse).toBe(17);
+    expect(parsed[1].text).toContain('For God sent not his Son');
+
+    const rangeSearch = await api('/api/bible/search?q=Mazmur%2023:1-3&versionId=tb-id');
+    expect(rangeSearch.status).toBe(200);
+    expect(rangeSearch.json.length).toBe(3);
+    expect(rangeSearch.json[0].verse).toBe(1);
+    expect(rangeSearch.json[2].verse).toBe(3);
+
+    const sermon = await api('/api/ai/sermon-slides', {
+      method: 'POST',
+      body: JSON.stringify({
+        sermonTitle: 'Kasih yang Memulihkan',
+        rawNotes: 'Poin 1: Tuhan adalah Gembala kita (Mazmur 23:1)\nPoin 2: Kasih Allah menyelamatkan (Yohanes 3:16)',
+      }),
+    });
+    expect(sermon.status).toBe(200);
+    expect(Array.isArray(sermon.json.slides)).toBe(true);
+    expect(sermon.json.slides.length).toBeGreaterThanOrEqual(2);
+
+    const ann = await api('/api/ai/announcement-slides', {
+      method: 'POST',
+      body: JSON.stringify({ rawText: 'Doa Malam Rabu pukul 19.00 WIB\nIbadah Pemuda Sabtu 17.00 WIB' }),
+    });
+    expect(ann.status).toBe(200);
+    expect(ann.json.slides.length).toBeGreaterThanOrEqual(1);
+    expect(typeof ann.json.shortAlert).toBe('string');
+
+    const bg = await api('/api/ai/free-backdrop', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'Cahaya emas lembut penyembahan', mood: 'worship' }),
+    });
+    expect(bg.status).toBe(201);
+    expect(bg.json.url).toMatch(/^\/generated\/ai_backdrop_.*\.svg$/);
   });
 });

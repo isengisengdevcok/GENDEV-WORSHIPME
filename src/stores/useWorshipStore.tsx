@@ -119,6 +119,7 @@ interface WorshipContextValue {
   takePreviewToLive: () => Promise<void>;
   sendItemDirectlyToLive: (item: PlaylistItem, slideIndex?: number) => Promise<void>;
   nextScheduleItemToLive: () => Promise<void>;
+  prevScheduleItemToLive: () => Promise<void>;
   updateLive: (patch: Partial<LiveState>) => Promise<void>;
   nextLiveSlide: () => Promise<void>;
   prevLiveSlide: () => Promise<void>;
@@ -146,6 +147,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
       type: 'song',
       title: INITIAL_EDITOR.title,
       subtitle: INITIAL_EDITOR.artist,
+      rawLyrics: INITIAL_EDITOR.rawLyrics,
       slides: INITIAL_EDITOR.slides,
       backgroundUrl: INITIAL_EDITOR.backgroundUrl,
       backgroundType: INITIAL_EDITOR.backgroundType,
@@ -163,9 +165,12 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     typography: { ...DEFAULT_TYPOGRAPHY },
     isBlackScreen: false,
     isClearScreen: false,
+    isLogoScreen: false,
     isLiveLocked: false,
     isEmergencyScreen: false,
-    emergencyMessage: 'Harap Tenang — Sedang Penyesuaian Teknis Ibadah',
+    emergencyMessage: 'Selamat Datang — Ibadah Segera Dimulai',
+    alertMessage: '',
+    alertVisible: false,
     activeMediaUrl: null,
     activeMediaType: null,
     mediaIsPlaying: false,
@@ -231,6 +236,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
       bc.onmessage = (ev) => {
         if (ev.data?.type === 'live:update') setLiveState(ev.data.payload);
         if (ev.data?.type === 'stage:update') setStageState(ev.data.payload);
+        if (ev.data?.type === 'playlist:update') setPlaylist(ev.data.payload);
       };
     }
 
@@ -288,6 +294,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
         sourceId: editorState.songId ?? undefined,
         title: editorState.title,
         subtitle: editorState.artist,
+        rawLyrics: editorState.rawLyrics,
         slides: editorState.slides,
         backgroundUrl: editorState.backgroundUrl,
         backgroundType: editorState.backgroundType,
@@ -363,6 +370,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
       mediaIsPlaying: false,
       isBlackScreen: false,
       isClearScreen: false,
+      isLogoScreen: false,
       isEmergencyScreen: false,
     });
     notify(`Ditayangkan ke Live: ${previewState.item.title}`);
@@ -379,6 +387,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
         mediaIsPlaying: false,
         isBlackScreen: false,
         isClearScreen: false,
+        isLogoScreen: false,
         isEmergencyScreen: false,
       });
       notify(`Live: ${item.title}`);
@@ -403,17 +412,39 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     }
   }, [liveState.item, notify, playlist, sendItemDirectlyToLive, sendPlaylistItemToPreview]);
 
+  const prevScheduleItemToLive = useCallback(async () => {
+    if (playlist.length === 0) {
+      notify('Schedule kosong.');
+      return;
+    }
+    const currentIdx = liveState.item ? playlist.findIndex((p) => p.id === liveState.item?.id) : 0;
+    const prevIdx = Math.max(0, currentIdx - 1);
+    const targetItem = playlist[prevIdx];
+    if (!targetItem) return;
+    await sendItemDirectlyToLive(targetItem, 0);
+  }, [liveState.item, notify, playlist, sendItemDirectlyToLive]);
+
   const nextLiveSlide = useCallback(async () => {
     const slides = liveState.item?.slides ?? [];
     if (slides.length === 0) return;
     const nextIdx = Math.min(slides.length - 1, liveState.slideIndex + 1);
-    await updateLive({ slideIndex: nextIdx, isBlackScreen: false, isClearScreen: false });
+    await updateLive({
+      slideIndex: nextIdx,
+      isBlackScreen: false,
+      isClearScreen: false,
+      isLogoScreen: false,
+    });
   }, [liveState.item, liveState.slideIndex, updateLive]);
 
   const prevLiveSlide = useCallback(async () => {
     if (!liveState.item) return;
     const prevIdx = Math.max(0, liveState.slideIndex - 1);
-    await updateLive({ slideIndex: prevIdx, isBlackScreen: false, isClearScreen: false });
+    await updateLive({
+      slideIndex: prevIdx,
+      isBlackScreen: false,
+      isClearScreen: false,
+      isLogoScreen: false,
+    });
   }, [liveState.item, liveState.slideIndex, updateLive]);
 
   const updateStage = useCallback(async (patch: Partial<StageState>) => {
@@ -425,6 +456,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
   const setPlaylistAndSync = useCallback(async (items: PlaylistItem[]) => {
     setPlaylist(items);
     await api.updatePlaylist(items);
+    channelRef.current?.postMessage({ type: 'playlist:update', payload: items });
   }, []);
 
   const addToPlaylist = useCallback(
@@ -482,28 +514,43 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
       ) {
         return;
       }
+      const isInteractiveTarget =
+        target && (target.tagName === 'BUTTON' || target.tagName === 'A' || target.getAttribute('role') === 'button');
       const key = e.key;
+
       if (key === 'F5') {
         e.preventDefault();
         void takePreviewToLive();
-      } else if (key === settings.shortcuts.nextSlide || key === ' ') {
+      } else if (key === settings.shortcuts.nextSlide || key === 'ArrowDown' || (key === ' ' && !isInteractiveTarget)) {
         e.preventDefault();
         void nextLiveSlide();
-      } else if (key === settings.shortcuts.prevSlide) {
+      } else if (key === settings.shortcuts.prevSlide || key === 'ArrowUp') {
         e.preventDefault();
         void prevLiveSlide();
-      } else if (key.toLowerCase() === settings.shortcuts.blackScreen.toLowerCase()) {
+      } else if (key === 'PageDown') {
         e.preventDefault();
-        void updateLive({ isBlackScreen: !liveState.isBlackScreen });
-      } else if (key.toLowerCase() === settings.shortcuts.clearScreen.toLowerCase()) {
+        void nextScheduleItemToLive();
+      } else if (key === 'PageUp') {
         e.preventDefault();
-        void updateLive({ isClearScreen: !liveState.isClearScreen });
-      } else if (key.toLowerCase() === settings.shortcuts.toggleLock.toLowerCase()) {
-        e.preventDefault();
-        void updateLive({ isLiveLocked: !liveState.isLiveLocked });
-      } else if (key.toLowerCase() === 'e') {
-        e.preventDefault();
-        void updateLive({ isEmergencyScreen: !liveState.isEmergencyScreen });
+        void prevScheduleItemToLive();
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const lower = key.toLowerCase();
+        if (lower === settings.shortcuts.blackScreen.toLowerCase()) {
+          e.preventDefault();
+          void updateLive({ isBlackScreen: !liveState.isBlackScreen });
+        } else if (lower === settings.shortcuts.clearScreen.toLowerCase()) {
+          e.preventDefault();
+          void updateLive({ isClearScreen: !liveState.isClearScreen });
+        } else if (lower === 'g') {
+          e.preventDefault();
+          void updateLive({ isLogoScreen: !liveState.isLogoScreen, isBlackScreen: false });
+        } else if (lower === settings.shortcuts.toggleLock.toLowerCase()) {
+          e.preventDefault();
+          void updateLive({ isLiveLocked: !liveState.isLiveLocked });
+        } else if (lower === 'e') {
+          e.preventDefault();
+          void updateLive({ isEmergencyScreen: !liveState.isEmergencyScreen });
+        }
       }
     };
     window.addEventListener('keydown', handler);
@@ -513,8 +560,11 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     liveState.isClearScreen,
     liveState.isEmergencyScreen,
     liveState.isLiveLocked,
+    liveState.isLogoScreen,
     nextLiveSlide,
+    nextScheduleItemToLive,
     prevLiveSlide,
+    prevScheduleItemToLive,
     settings.shortcuts,
     takePreviewToLive,
     updateLive,
@@ -536,6 +586,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
         takePreviewToLive,
         sendItemDirectlyToLive,
         nextScheduleItemToLive,
+        prevScheduleItemToLive,
         updateLive,
         nextLiveSlide,
         prevLiveSlide,

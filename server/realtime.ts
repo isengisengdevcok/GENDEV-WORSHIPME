@@ -27,9 +27,12 @@ export function createPresentationHub(httpServer: HttpServer, db: DatabaseSync):
     typography: { ...DEFAULT_TYPOGRAPHY },
     isBlackScreen: false,
     isClearScreen: false,
+    isLogoScreen: false,
     isLiveLocked: false,
     isEmergencyScreen: false,
-    emergencyMessage: 'Harap Tenang — Sedang Penyesuaian Teknis Ibadah',
+    emergencyMessage: 'Selamat Datang di Ibadah — Harap Menyiapkan Hati',
+    alertMessage: '',
+    alertVisible: false,
     activeMediaUrl: null,
     activeMediaType: null,
     mediaIsPlaying: false,
@@ -67,7 +70,7 @@ export function createPresentationHub(httpServer: HttpServer, db: DatabaseSync):
   } else {
     // Seed initial playlist item from starter song so operator has ready content immediately
     const firstSong = db.prepare('SELECT * FROM songs LIMIT 1').get() as
-      | { id: string; title: string; artist: string; notes: string; slides_json: string }
+      | { id: string; title: string; artist: string; notes: string; raw_lyrics: string; slides_json: string }
       | undefined;
     if (firstSong) {
       playlist = [
@@ -77,6 +80,7 @@ export function createPresentationHub(httpServer: HttpServer, db: DatabaseSync):
           sourceId: firstSong.id,
           title: firstSong.title,
           subtitle: firstSong.artist,
+          rawLyrics: firstSong.raw_lyrics,
           slides: JSON.parse(firstSong.slides_json),
           backgroundUrl: '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
           backgroundType: 'image',

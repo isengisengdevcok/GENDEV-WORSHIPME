@@ -1,24 +1,30 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
-  AlertTriangle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowDown,
   ArrowUp,
+  Bell,
   Bookmark,
   BookOpen,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Download,
   Edit3,
   ExternalLink,
   EyeOff,
-  Film,
+  FileText,
   FileUp,
-  Heart,
+  Film,
   Image as ImageIcon,
+  Languages,
   ListPlus,
   Lock,
+  Megaphone,
   Mic,
   MicOff,
   MonitorOff,
@@ -28,11 +34,9 @@ import {
   Play,
   Plus,
   RefreshCw,
-  Repeat,
   Save,
   Search,
   Send,
-  Shuffle,
   Sliders,
   Smartphone,
   Sparkles,
@@ -42,20 +46,18 @@ import {
   Tv2,
   Unlock,
   Upload,
-  Video,
-  Volume2,
   VolumeX,
   Wand2,
+  X,
 } from 'lucide-react';
 import { api } from '@/src/services/api';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
 import { SlideCanvas } from '@/src/components/SlideCanvas';
-import { generateSlidesFromLyrics } from '@/src/utils/dynamicLyrics';
+import { DEFAULT_TYPOGRAPHY, generateSlidesFromLyrics } from '@/src/utils/dynamicLyrics';
 import { BIBLE_BOOKS } from '@/src/utils/bibleEngine';
-import { formatBytes, formatDuration } from '@/src/lib/utils';
+import { formatBytes } from '@/src/lib/utils';
 import { Button } from '@/src/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/src/components/ui/controls';
-import { Slider, Switch } from '@/src/components/ui/controls';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, Slider, Switch } from '@/src/components/ui/controls';
 import { Input, Textarea } from '@/src/components/ui/input';
 import type {
   BibleBookmark,
@@ -69,23 +71,87 @@ import type {
   RemoteDevice,
   SlideTransition,
   Song,
-  VoiceModelInfo,
+  TypographyConfig,
   VoiceSearchResult,
   WorshipService,
 } from '@/src/types';
 
-type ResourceTab = 'songs' | 'bible' | 'media' | 'player' | 'themes' | 'ai' | 'stage_remote';
+type ResourceTab = 'songs' | 'bible' | 'media' | 'themes' | 'ai' | 'stage_remote';
+type AiQuickTool = 'sermon' | 'backdrop' | 'announcement';
 
 const SONG_CATEGORIES = ['Semua', 'Pujian & Penyembahan', 'Penyembahan', 'Pujian Pembuka', 'Hymn', 'Sekolah Minggu'];
 const MEDIA_CATEGORIES: Array<'Semua' | MediaCategory> = [
   'Semua',
   'Worship Backgrounds',
-  'Images',
   'Videos',
   'Audio',
-  'Announcements',
-  'Imported Media',
   'Generated AI Media',
+  'Imported Media',
+];
+
+const THEME_PRESETS: Array<{ name: string; desc: string; patch: Partial<TypographyConfig> }> = [
+  {
+    name: 'Sanctuary Classic',
+    desc: 'Single line besar, tengah, kontras tinggi',
+    patch: {
+      ...DEFAULT_TYPOGRAPHY,
+      displayMode: 'single_line',
+      fontFamily: 'Plus Jakarta Sans',
+      maxFontSize: 108,
+      textAlign: 'center',
+      verticalAlign: 'middle',
+      backgroundOverlayOpacity: 0.42,
+      textShadow: true,
+      textOutline: true,
+    },
+  },
+  {
+    name: 'Double Line / Bilingual',
+    desc: '2 baris ideal untuk lirik ID + EN',
+    patch: {
+      ...DEFAULT_TYPOGRAPHY,
+      displayMode: 'double_line',
+      fontFamily: 'Plus Jakarta Sans',
+      maxFontSize: 82,
+      textAlign: 'center',
+      verticalAlign: 'middle',
+      backgroundOverlayOpacity: 0.48,
+      textShadow: true,
+      textOutline: true,
+    },
+  },
+  {
+    name: 'Lower-Third Livestream',
+    desc: 'Teks di bagian bawah untuk kamera gereja',
+    patch: {
+      ...DEFAULT_TYPOGRAPHY,
+      displayMode: 'double_line',
+      fontFamily: 'DM Sans',
+      maxFontSize: 64,
+      textAlign: 'center',
+      verticalAlign: 'bottom',
+      safeAreaPaddingPct: 6,
+      backgroundOverlayOpacity: 0.25,
+      textShadow: true,
+      textOutline: true,
+    },
+  },
+  {
+    name: 'Ayat Emas (Klasik)',
+    desc: 'Teks emas lembut & rata tengah untuk Alkitab',
+    patch: {
+      ...DEFAULT_TYPOGRAPHY,
+      displayMode: 'paragraph',
+      fontFamily: 'Georgia',
+      maxFontSize: 74,
+      textColor: '#FEF3C7',
+      textAlign: 'center',
+      verticalAlign: 'middle',
+      backgroundOverlayOpacity: 0.52,
+      textShadow: true,
+      textOutline: false,
+    },
+  },
 ];
 
 export function EasyWorshipConsole() {
@@ -99,6 +165,7 @@ export function EasyWorshipConsole() {
     takePreviewToLive,
     sendItemDirectlyToLive,
     nextScheduleItemToLive,
+    prevScheduleItemToLive,
     updateLive,
     nextLiveSlide,
     prevLiveSlide,
@@ -112,26 +179,30 @@ export function EasyWorshipConsole() {
     notify,
   } = useWorshipStore();
 
-  const getSectionBadgeColor = (sectionType?: string) => {
+  const getSectionLabelColor = (sectionType?: string) => {
     switch (sectionType) {
       case 'chorus':
-        return 'border-l-emerald-400 text-emerald-300';
+        return 'text-emerald-600 dark:text-emerald-400';
       case 'bridge':
-        return 'border-l-amber-400 text-amber-300';
+        return 'text-amber-600 dark:text-amber-400';
       case 'pre-chorus':
-        return 'border-l-violet-400 text-violet-300';
+        return 'text-violet-600 dark:text-violet-400';
       case 'scripture':
-        return 'border-l-cyan-400 text-cyan-300';
+        return 'text-cyan-600 dark:text-cyan-400';
       case 'announcement':
       case 'sermon':
-        return 'border-l-rose-400 text-rose-300';
+        return 'text-rose-600 dark:text-rose-400';
       default:
-        return 'border-l-sky-400 text-sky-300';
+        return 'text-sky-600 dark:text-sky-400';
     }
   };
 
   const [activeTab, setActiveTab] = useState<ResourceTab>('songs');
   const [inlineEditMode, setInlineEditMode] = useState(false);
+
+  // EasyWorship Live Alert Lower-Third Bar
+  const [alertBarOpen, setAlertBarOpen] = useState(false);
+  const [alertDraft, setAlertDraft] = useState(liveState.alertMessage || '');
 
   // Schedule & Planner State
   const [services, setServices] = useState<WorshipService[]>([]);
@@ -171,17 +242,16 @@ export function EasyWorshipConsole() {
   const [selectedBook, setSelectedBook] = useState('Yohanes');
   const [selectedChapter, setSelectedChapter] = useState(3);
   const [verses, setVerses] = useState<BibleVerse[]>([]);
+  const [bibleLoading, setBibleLoading] = useState(false);
+  const [syncingBook, setSyncingBook] = useState(false);
   const [bibleSearchQuery, setBibleSearchQuery] = useState('');
   const [bibleSearchResults, setBibleSearchResults] = useState<BibleVerse[] | null>(null);
   const [aiBibleSummary, setAiBibleSummary] = useState<string | null>(null);
   const [aiBibleBusy, setAiBibleBusy] = useState(false);
   const [compareVerses, setCompareVerses] = useState<Array<BibleVerse & { versionName: string }>>([]);
   const [bookmarks, setBookmarks] = useState<BibleBookmark[]>([]);
-  const [voiceModels, setVoiceModels] = useState<VoiceModelInfo[]>([]);
-  const [voiceTranscript, setVoiceTranscript] = useState('');
   const [voiceResult, setVoiceResult] = useState<VoiceSearchResult | null>(null);
   const [isListening, setIsListening] = useState(false);
-  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [bibleImportOpen, setBibleImportOpen] = useState(false);
   const [importFilename, setImportFilename] = useState('');
   const [importContent, setImportContent] = useState('');
@@ -196,48 +266,36 @@ export function EasyWorshipConsole() {
   const recognitionRef = useRef<{ stop?: () => void } | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
 
-  // Media Library & Player State
+  // Media Library & Quick Deck Player
   const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
   const [mediaCat, setMediaCat] = useState<'Semua' | MediaCategory>('Semua');
   const [mediaQuery, setMediaQuery] = useState('');
-  const [playerQueue, setPlayerQueue] = useState<MediaItem[]>([]);
-  const [playerIdx, setPlayerIdx] = useState(0);
-  const [playerPlaying, setPlayerPlaying] = useState(false);
-  const [playerTime, setPlayerTime] = useState(0);
-  const [playerDuration, setPlayerDuration] = useState(0);
-  const [playerVolume, setPlayerVolume] = useState(1);
-  const [playerRepeat, setPlayerRepeat] = useState(false);
-  const [playerShuffle, setPlayerShuffle] = useState(false);
-  const playerRef = useRef<HTMLVideoElement | null>(null);
+  const [selectedAvMedia, setSelectedAvMedia] = useState<MediaItem | null>(null);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
 
-  // AI Creative Studio State (Google Workflow AI -> .webp & .webm)
-  const [aiPrompt, setAiPrompt] = useState('Cahaya keemasan lembut menembus awan di atas perairan tenang, atmosfer ibadah kontemplatif 16:9 tanpa tulisan');
-  const [aiDesignTopic, setAiDesignTopic] = useState('Kasih Setia Tuhan di Tengah Badai');
-  const [aiImgModel, setAiImgModel] = useState<'gemini-3.1-flash-lite-image' | 'gemini-nano-banana-2.1'>('gemini-3.1-flash-lite-image');
-  const [aiEnhancePrompt, setAiEnhancePrompt] = useState(true);
-  const [aiLastImgUrl, setAiLastImgUrl] = useState<string | null>(null);
-  const [aiLastInteractionId, setAiLastInteractionId] = useState<string | null>(null);
-  const [aiLastVidUrl, setAiLastVidUrl] = useState<string | null>(null);
-  const [aiWorkflowSteps, setAiWorkflowSteps] = useState<
-    Array<{ id: string; name: string; model: string; status: string; detail: string }>
-  >([]);
+  // Free Google AI Quick Dock State (gemini-4-hydrogen)
+  const [aiTool, setAiTool] = useState<AiQuickTool>('sermon');
   const [aiBusy, setAiBusy] = useState(false);
-  const [aiDesignResult, setAiDesignResult] = useState<{
-    themeTitle: string;
-    imagePrompt: string;
-    paletteHex: string[];
-    recommendedFont: string;
-    announcementDraft: string;
-  } | null>(null);
-  const [aiWorshipResult, setAiWorshipResult] = useState<Awaited<ReturnType<typeof api.runWorshipAssistant>> | null>(null);
+  const [sermonTitle, setSermonTitle] = useState('Kasih yang Memulihkan');
+  const [sermonNotes, setSermonNotes] = useState(
+    'Poin 1: Kasih Tuhan tidak pernah berubah walau keadaan berubah (Yohanes 3:16).\nPoin 2: Tuhan adalah gembala yang menuntun ke air yang tenang (Mazmur 23:1-3).\nAplikasi: Mari melangkah dalam iman dan pengharapan minggu ini.'
+  );
+  const [sermonResult, setSermonResult] = useState<Awaited<ReturnType<typeof api.buildSermonSlides>> | null>(null);
+  const [backdropPrompt, setBackdropPrompt] = useState('Cahaya keemasan lembut menembus langit biru malam yang tenang');
+  const [backdropMood, setBackdropMood] = useState<'worship' | 'praise' | 'scripture' | 'sermon' | 'communion'>('worship');
+  const [backdropResult, setBackdropResult] = useState<Awaited<ReturnType<typeof api.generateFreeBackdrop>> | null>(null);
+  const [annRawText, setAnnRawText] = useState(
+    'Warta Jemaat:\n1. Ibadah Doa Malam hari Rabu pukul 19.00 WIB di Ruang Utama.\n2. Persekutuan Pemuda hari Sabtu pukul 17.00 WIB.\n3. Bagi jemaat yang membawa kendaraan mohon parkir rapi di area belakang.'
+  );
+  const [annResult, setAnnResult] = useState<Awaited<ReturnType<typeof api.buildAnnouncementSlides>> | null>(null);
 
   // Stage & Remote LAN State
   const [stageMsgDraft, setStageMsgDraft] = useState(stageState.stageMessage || '');
-  const [remoteInfo, setRemoteInfo] = useState<{
-    pairingCode: string;
-    lanIps: string[];
-    port: number;
-  }>({ pairingCode: '------', lanIps: ['127.0.0.1'], port: 3000 });
+  const [remoteInfo, setRemoteInfo] = useState<{ pairingCode: string; lanIps: string[]; port: number }>({
+    pairingCode: '------',
+    lanIps: ['127.0.0.1'],
+    port: 3000,
+  });
   const [remoteDevices, setRemoteDevices] = useState<RemoteDevice[]>([]);
 
   const loadSongs = useCallback(async () => {
@@ -254,20 +312,17 @@ export function EasyWorshipConsole() {
     try {
       const list = await api.getMedia(mediaCat === 'Semua' ? '' : mediaCat, mediaQuery, 'newest');
       setMediaItems(list);
-      const av = list.filter((m) => m.mediaType === 'video' || m.mediaType === 'audio');
-      if (av.length > 0 && playerQueue.length === 0) setPlayerQueue(av);
     } catch {
       // ignore
     }
-  }, [mediaCat, mediaQuery, playerQueue.length]);
+  }, [mediaCat, mediaQuery]);
 
   const loadInitialData = useCallback(async () => {
     try {
-      const [srvs, vers, bms, vms, rInfo, rDevs] = await Promise.all([
+      const [srvs, vers, bms, rInfo, rDevs] = await Promise.all([
         api.getServices(),
         api.getBibleVersions(),
         api.getBibleBookmarks(),
-        api.getVoiceModels(),
         api.getRemoteInfo(),
         api.getRemoteDevices(),
       ]);
@@ -277,7 +332,6 @@ export function EasyWorshipConsole() {
       const defVer = vers.find((v) => v.isDefault) ?? vers[0];
       if (defVer) setSelectedVersionId(defVer.id);
       setBookmarks(bms);
-      setVoiceModels(vms);
       setRemoteInfo({ pairingCode: rInfo.pairingCode, lanIps: rInfo.lanIps, port: rInfo.port });
       setRemoteDevices(rDevs);
     } catch {
@@ -300,57 +354,117 @@ export function EasyWorshipConsole() {
   }, [loadMedia]);
 
   useEffect(() => {
+    let active = true;
+    setBibleLoading(true);
     api
       .getBibleVerses(selectedVersionId, selectedBook, selectedChapter)
-      .then(setVerses)
-      .catch(() => {});
+      .then((rows) => {
+        if (active) setVerses(rows);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setBibleLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [selectedVersionId, selectedBook, selectedChapter]);
 
-  // Helpers to convert Song / Verse / Service Item to PlaylistItem
-  const songToPlaylistItem = (song: Song): PlaylistItem => ({
-    id: `pl-${song.id}-${Date.now()}`,
-    type: 'song',
-    sourceId: song.id,
-    title: song.title,
-    subtitle: song.artist,
-    slides:
+  // --- Core EasyWorship Helpers ---
+  // Strip per-slide backgroundUrl so item-level background changes always take effect cleanly
+  const songToPlaylistItem = (song: Song): PlaylistItem => {
+    const baseSlides =
       song.slides?.length > 0
-        ? song.slides
+        ? song.slides.map((s) => ({ ...s, backgroundUrl: undefined, backgroundType: undefined }))
         : generateSlidesFromLyrics(
             song.rawLyrics,
             previewState.typography.displayMode,
             previewState.typography.longTextPolicy
-          ),
-    backgroundUrl:
-      previewState.item?.backgroundUrl || '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
-    backgroundType: previewState.item?.backgroundType || 'image',
-    operatorNotes: song.notes,
-  });
+          );
 
-  const verseToPlaylistItem = (v: BibleVerse): PlaylistItem => {
-    const ref = `${v.bookName} ${v.chapter}:${v.verse}`;
     return {
-      id: `bible-${v.versionId}-${v.bookNumber}-${v.chapter}-${v.verse}-${Date.now()}`,
+      id: `pl-${song.id}-${Date.now()}`,
+      type: 'song',
+      sourceId: song.id,
+      title: song.title,
+      subtitle: song.artist,
+      rawLyrics: song.rawLyrics,
+      slides: baseSlides,
+      backgroundUrl:
+        previewState.item?.backgroundUrl || '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
+      backgroundType: previewState.item?.backgroundType || 'image',
+      operatorNotes: song.notes,
+    };
+  };
+
+  // Authentic EasyWorship Bible projection: load all visible verses (chapter or range) as slides starting at clicked verse
+  const versesToPlaylistItem = (list: BibleVerse[], startVerseId?: number): { item: PlaylistItem; startIndex: number } => {
+    const safeList = list.length > 0 ? list : [];
+    const first = safeList[0];
+    const last = safeList[safeList.length - 1];
+    const startIndex = startVerseId ? Math.max(0, safeList.findIndex((x) => x.id === startVerseId)) : 0;
+
+    const rangeLabel =
+      first && last && first.bookName === last.bookName && first.chapter === last.chapter && first.verse !== last.verse
+        ? `${first.bookName} ${first.chapter}:${first.verse}-${last.verse}`
+        : first
+        ? `${first.bookName} ${first.chapter}:${first.verse}`
+        : 'Alkitab';
+
+    const item: PlaylistItem = {
+      id: `bible-${first?.versionId || 'tb'}-${first?.bookNumber || 0}-${first?.chapter || 0}-${Date.now()}`,
       type: 'bible',
-      title: `${ref} (${v.versionCode || 'TB'})`,
-      subtitle: v.bookName,
+      title: `${rangeLabel} (${first?.versionCode || 'TB'})`,
+      subtitle: first?.bookName || 'Alkitab',
       backgroundUrl: '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg',
       backgroundType: 'image',
-      slides: [
-        {
-          id: `slide-${v.id}`,
+      slides: safeList.map((v) => {
+        const ref = `${v.bookName} ${v.chapter}:${v.verse}`;
+        return {
+          id: `slide-${v.versionId}-${v.id}`,
           label: ref,
           sectionType: 'scripture',
           text: settings.bible.showVerseNumbers ? `${v.verse}. ${v.text}` : v.text,
           lines: [v.text],
           reference: ref,
           bibleVersion: settings.bible.showVersionOnProjector ? v.versionCode || 'TB' : undefined,
-        },
-      ],
+        };
+      }),
     };
+    return { item, startIndex };
   };
 
-  // Load Worship Service into EasyWorship Schedule
+  const applyBackground = (url: string, bgType: 'image' | 'video', target: 'preview' | 'live' | 'all') => {
+    const clearSlideBg = (item: PlaylistItem): PlaylistItem => ({
+      ...item,
+      backgroundUrl: url,
+      backgroundType: bgType,
+      slides: item.slides.map((s) => ({ ...s, backgroundUrl: undefined, backgroundType: undefined })),
+    });
+
+    if (target === 'preview') {
+      setPreviewState((prev) => (prev.item ? { ...prev, item: clearSlideBg(prev.item) } : prev));
+      notify('Latar belakang diterapkan ke Preview.');
+    } else if (target === 'live' && liveState.item) {
+      void updateLive({
+        item: clearSlideBg(liveState.item),
+        activeMediaUrl: null,
+        activeMediaType: null,
+        isBlackScreen: false,
+      });
+      notify('Latar belakang diterapkan ke Live Proyektor.');
+    } else if (target === 'all') {
+      const updatedPlaylist = playlist.map(clearSlideBg);
+      void setPlaylistAndSync(updatedPlaylist);
+      setPreviewState((prev) => (prev.item ? { ...prev, item: clearSlideBg(prev.item) } : prev));
+      if (liveState.item) {
+        void updateLive({ item: clearSlideBg(liveState.item) });
+      }
+      notify(`Latar belakang diterapkan ke seluruh ${updatedPlaylist.length} item Schedule.`);
+    }
+  };
+
+  // --- Schedule Controls ---
   const loadServiceIntoSchedule = async (srvId: string) => {
     const srv = services.find((s) => s.id === srvId);
     if (!srv) return;
@@ -365,19 +479,19 @@ export function EasyWorshipConsole() {
         }
       }
       const mode: LyricsDisplayMode = previewState.typography.displayMode || 'single_line';
+      const content = it.contentText || it.title;
       mapped.push({
         id: `srv-item-${it.id}-${Date.now()}`,
         type: it.bibleRef ? 'bible' : it.orderType === 'countdown' ? 'countdown' : it.orderType === 'sermon' ? 'sermon' : 'announcement',
         title: it.title,
         subtitle: it.bibleRef || srv.title,
-        backgroundUrl: '/src/assets/images/bg_worship_golden_sky_1795844115592.jpg',
+        rawLyrics: content,
+        backgroundUrl: it.bibleRef
+          ? '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg'
+          : '/src/assets/images/bg_worship_golden_sky_1795844115592.jpg',
         backgroundType: 'image',
         operatorNotes: it.notes,
-        slides: generateSlidesFromLyrics(
-          it.contentText || it.title,
-          mode,
-          previewState.typography.longTextPolicy
-        ),
+        slides: generateSlidesFromLyrics(content, mode, previewState.typography.longTextPolicy),
       });
     }
     await setPlaylistAndSync(mapped);
@@ -399,7 +513,39 @@ export function EasyWorshipConsole() {
     void setPlaylistAndSync(copy);
   };
 
-  // AI Smart Liturgy Builder directly into Schedule
+  const handleSaveScheduleToService = async () => {
+    if (playlist.length === 0) {
+      notify('Schedule masih kosong untuk disimpan.');
+      return;
+    }
+    const items = playlist.map((pl, idx) => ({
+      id: `srv-saved-${idx + 1}`,
+      orderType: (pl.type === 'song' ? 'worship' : pl.type === 'bible' ? 'bible' : pl.type === 'sermon' ? 'sermon' : 'announcement') as
+        | 'worship'
+        | 'bible'
+        | 'sermon'
+        | 'announcement',
+      title: pl.title,
+      durationMin: 5,
+      songId: pl.sourceId,
+      bibleRef: pl.type === 'bible' ? pl.subtitle : undefined,
+      contentText: pl.rawLyrics || pl.slides.map((s) => `[${s.label}]\n${s.text}`).join('\n\n'),
+      notes: pl.operatorNotes,
+      backgroundUrl: pl.backgroundUrl,
+    }));
+    const created = await api.createService({
+      title: `Schedule Ibadah (${new Date().toLocaleDateString('id-ID')})`,
+      theme: playlist[0]?.title || 'Ibadah Raya',
+      serviceDate: new Date().toISOString().slice(0, 10),
+      isTemplate: false,
+      items,
+    });
+    const refreshed = await api.getServices();
+    setServices(refreshed);
+    setSelectedServiceId(created.id);
+    notify('Schedule tersimpan ke Jadwal Ibadah.');
+  };
+
   const handleBuildAiLiturgy = async (e: React.FormEvent) => {
     e.preventDefault();
     setAiLiturgyBusy(true);
@@ -410,27 +556,30 @@ export function EasyWorshipConsole() {
         theme: res.theme,
         serviceDate: new Date().toISOString().slice(0, 10),
         isTemplate: false,
-        notes: 'Disusun dengan bantuan Google AI + koleksi lagu & ayat lokal.',
+        notes: 'Disusun dengan Google AI gratis + koleksi lagu & ayat lokal.',
         items: res.items,
       });
       const updatedSrvs = await api.getServices();
       setServices(updatedSrvs);
       setSelectedServiceId(created.id);
 
-      // Immediately materialize into Schedule
       const allSongs = await api.getSongs();
       const mapped: PlaylistItem[] = res.items.map((it) => {
         const s = it.songId ? allSongs.find((x) => x.id === it.songId) : undefined;
         if (s) return songToPlaylistItem(s);
+        const content = it.contentText || it.title;
         return {
           id: `ai-pl-${it.id}-${Date.now()}`,
-          type: it.bibleRef ? 'bible' : 'announcement',
+          type: it.bibleRef ? 'bible' : it.orderType === 'sermon' ? 'sermon' : 'announcement',
           title: it.title,
           subtitle: it.bibleRef || res.theme,
-          backgroundUrl: '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
+          rawLyrics: content,
+          backgroundUrl: it.bibleRef
+            ? '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg'
+            : '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
           backgroundType: 'image',
           operatorNotes: it.notes,
-          slides: generateSlidesFromLyrics(it.contentText || it.title, previewState.typography.displayMode),
+          slides: generateSlidesFromLyrics(content, previewState.typography.displayMode),
         };
       });
       await setPlaylistAndSync(mapped);
@@ -444,13 +593,13 @@ export function EasyWorshipConsole() {
     }
   };
 
-  // Inline Preview Lyrics Edit + AI Auto-Format (isolated from Live!)
+  // --- Inline Preview Edit + AI Format / Bilingual ---
   const handleOpenInlineEdit = () => {
     if (!previewState.item) return;
     const raw =
-      previewState.item.slides
-        .map((s) => `[${s.label}]\n${s.text}`)
-        .join('\n\n') || '';
+      previewState.item.rawLyrics ||
+      previewState.item.slides.map((s) => `[${s.label}]\n${s.text}`).join('\n\n') ||
+      '';
     setEditorState((prev) => ({
       ...prev,
       songId: previewState.item?.sourceId ?? null,
@@ -466,22 +615,29 @@ export function EasyWorshipConsole() {
     const slides = generateSlidesFromLyrics(
       editorState.rawLyrics,
       previewState.typography.displayMode,
-      previewState.typography.longTextPolicy,
-      previewState.item?.backgroundUrl,
-      previewState.item?.backgroundType || 'image'
+      previewState.typography.longTextPolicy
     );
+    const updatedItem: PlaylistItem = previewState.item
+      ? { ...previewState.item, title: editorState.title, rawLyrics: editorState.rawLyrics, slides }
+      : {
+          id: `preview-${Date.now()}`,
+          type: 'song',
+          title: editorState.title,
+          rawLyrics: editorState.rawLyrics,
+          slides,
+        };
+
     setPreviewState((prev) => ({
       ...prev,
-      item: prev.item
-        ? { ...prev.item, title: editorState.title, slides }
-        : {
-            id: `preview-${Date.now()}`,
-            type: 'song',
-            title: editorState.title,
-            slides,
-          },
+      item: updatedItem,
       slideIndex: 0,
     }));
+
+    // Also update matching item in Schedule so Schedule stays in sync with Preview edits
+    if (playlist.some((pl) => pl.id === updatedItem.id)) {
+      await setPlaylistAndSync(playlist.map((pl) => (pl.id === updatedItem.id ? updatedItem : pl)));
+    }
+
     if (saveToDb && editorState.songId) {
       await api.updateSong(editorState.songId, {
         title: editorState.title,
@@ -490,22 +646,22 @@ export function EasyWorshipConsole() {
         slides,
       });
       await loadSongs();
-      notify('Lirik disimpan ke SQLite & diterapkan ke Preview (Live tidak berubah).');
+      notify('Lirik disimpan ke database & Preview (Live tetap aman hingga Go Live).');
     } else {
       notify('Perubahan diterapkan ke Preview (Live tetap aman hingga Go Live).');
     }
     setInlineEditMode(false);
   };
 
-  const handleAiFormatLyrics = async (target: 'inline' | 'modal') => {
+  const handleAiLyricsTransform = async (target: 'inline' | 'modal', mode: 'format' | 'translate') => {
     const raw = target === 'inline' ? editorState.rawLyrics : songForm.rawLyrics;
     if (!raw.trim()) {
-      notify('Tempelkan teks lirik terlebih dahulu untuk dirapikan AI.');
+      notify('Masukkan lirik terlebih dahulu.');
       return;
     }
     setAiSongBusy(true);
     try {
-      const res = await api.runAiLyricsAssist({ mode: 'format', rawLyrics: raw });
+      const res = await api.runAiLyricsAssist({ mode, rawLyrics: raw });
       if (target === 'inline') {
         setEditorState((prev) => ({
           ...prev,
@@ -522,9 +678,19 @@ export function EasyWorshipConsole() {
           rawLyrics: res.formattedLyrics || prev.rawLyrics,
         }));
       }
-      notify(res.offlineFallback ? 'Lirik dirapikan dengan formatter lokal offline.' : 'Lirik dirapikan oleh Google AI!');
+      if (mode === 'translate') {
+        // Automatically switch preview display mode to double_line for bilingual singing
+        setPreviewState((p) => ({ ...p, typography: { ...p.typography, displayMode: 'double_line' } }));
+        notify(
+          res.offlineFallback
+            ? 'Mode offline: terjemahan otomatis memerlukan Google AI aktif.'
+            : 'Lirik Bilingual (ID + EN) siap! Mode Double Line diaktifkan.'
+        );
+      } else {
+        notify(res.offlineFallback ? 'Lirik dirapikan dengan formatter lokal.' : 'Lirik dirapikan & chord dibersihkan oleh Google AI!');
+      }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Gagal merapikan lirik');
+      notify(err instanceof Error ? err.message : 'Gagal memproses lirik AI');
     } finally {
       setAiSongBusy(false);
     }
@@ -532,16 +698,18 @@ export function EasyWorshipConsole() {
 
   const handleAiSongSearch = async () => {
     if (!songQuery.trim()) {
-      notify('Ketik tema atau penggalan kata di kotak pencarian lagu.');
+      notify('Ketik tema atau kata kunci di kotak pencarian lagu.');
       return;
     }
     setAiSongBusy(true);
     try {
       const res = await api.runAiLyricsAssist({ mode: 'semantic_search', query: songQuery });
       if (res.matches?.length) {
-        setAiSongTip(res.matches.map((m) => `${m.title} — ${m.reason}`).join(' | '));
+        setAiSongTip(res.matches.map((m) => `${m.title} — ${m.reason}`).join(' • '));
+        const firstMatch = songs.find((s) => s.id === res.matches?.[0]?.songId);
+        if (firstMatch) setSelectedSong(firstMatch);
       } else {
-        setAiSongTip('Belum ada kecocokan semantik di koleksi lokal.');
+        setAiSongTip('Belum ada kecocokan tema di koleksi lagu lokal.');
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal menjalankan AI Pencari Lagu');
@@ -550,7 +718,7 @@ export function EasyWorshipConsole() {
     }
   };
 
-  // Bible Search & AI Grounded Bible Assist + Voice Search (WebSpeech + MediaRecorder -> Gemini Transcribe)
+  // --- Bible Search & Voice ---
   const handleSearchBible = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setAiBibleSummary(null);
@@ -564,7 +732,7 @@ export function EasyWorshipConsole() {
 
   const handleAiBibleSearch = async () => {
     if (!bibleSearchQuery.trim()) {
-      notify('Ketik topik atau pertanyaan (mis. "penghiburan saat berduka") terlebih dahulu.');
+      notify('Ketik topik ayat (mis. "penghiburan saat berduka") terlebih dahulu.');
       return;
     }
     setAiBibleBusy(true);
@@ -581,12 +749,13 @@ export function EasyWorshipConsole() {
 
   const runVoiceSearch = async (transcript: string, engineLabel?: string) => {
     if (!transcript.trim()) return;
-    setVoiceTranscript(transcript);
-    const res = await api.voiceSearch(transcript, selectedVersionId, engineLabel || 'Offline Indonesian NLU + FTS5');
+    const res = await api.voiceSearch(transcript, selectedVersionId, engineLabel || 'Parser Alkitab Indonesia + FTS5');
     setVoiceResult(res);
     if (res.verses.length > 0) {
       setBibleSearchResults(res.verses);
-      setAiBibleSummary(`Hasil Voice Search (${res.intent}): "${transcript}"`);
+      setAiBibleSummary(`Suara (${res.intent}): "${transcript}"`);
+    } else {
+      setAiBibleSummary(`Tidak ditemukan ayat lokal untuk "${transcript}".`);
     }
   };
 
@@ -626,7 +795,7 @@ export function EasyWorshipConsole() {
       rec.interimResults = false;
       rec.onresult = (ev) => {
         const text = ev.results?.[0]?.[0]?.transcript || '';
-        if (text) void runVoiceSearch(text, 'Web Speech + Offline Indonesian Parser');
+        if (text) void runVoiceSearch(text, 'Web Speech + Parser Alkitab');
       };
       rec.onerror = () => setIsListening(false);
       rec.onend = () => setIsListening(false);
@@ -637,7 +806,6 @@ export function EasyWorshipConsole() {
       return;
     }
 
-    // Fallback: record audio snippet & transcribe via Gemini /api/ai/transcribe
     if (navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -654,9 +822,9 @@ export function EasyWorshipConsole() {
             const b64 = String(reader.result || '').replace(/^data:[^;]+;base64,/, '');
             try {
               const tr = await api.transcribeAudioCloud(b64, blob.type);
-              if (tr.transcript) await runVoiceSearch(tr.transcript, 'Gemini Audio Transcribe + FTS5');
+              if (tr.transcript) await runVoiceSearch(tr.transcript, 'Google AI Transcribe Gratis');
             } catch (err) {
-              notify(err instanceof Error ? err.message : 'Ketik perintah suara di kolom pencarian.');
+              notify(err instanceof Error ? err.message : 'Ketik referensi ayat di kotak pencarian.');
             }
           };
           reader.readAsDataURL(blob);
@@ -664,328 +832,340 @@ export function EasyWorshipConsole() {
         recorderRef.current = recorder;
         recorder.start();
         setIsListening(true);
-        notify('Merekam suara (klik tombol mikrofon lagi untuk berhenti & mencari)...');
+        notify('Merekam suara (klik lagi untuk berhenti & mencari ayat)...');
       } catch {
-        notify('Akses mikrofon ditolak. Gunakan kolom input perintah suara offline.');
+        notify('Akses mikrofon tidak tersedia. Ketik referensi ayat di kotak pencarian.');
       }
     } else {
-      notify('Ketik kalimat perintah suara di kotak Voice Search untuk pencarian offline.');
+      notify('Ketik referensi ayat (mis. "Mazmur 23:1-6") di kotak pencarian.');
     }
   };
 
-  // Media Upload & Player controls
+  // --- Media Upload (always persists to server so Projector window can load it cleanly) ---
   const handleMediaUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setUploadingMedia(true);
     const reader = new FileReader();
     reader.onload = async () => {
-      const mType: 'image' | 'video' | 'audio' = file.type.startsWith('video')
-        ? 'video'
-        : file.type.startsWith('audio')
-        ? 'audio'
-        : 'image';
-      const cat: MediaCategory =
-        mType === 'video' ? 'Videos' : mType === 'audio' ? 'Audio' : 'Worship Backgrounds';
-      await api.uploadMedia({
-        filename: file.name,
-        title: file.name.replace(/\.[^.]+$/, ''),
-        category: cat,
-        mediaType: mType,
-        mimeType: file.type || 'application/octet-stream',
-        dataBase64: String(reader.result || ''),
-        folder: 'Impor Lokal',
-      });
-      notify(`Media "${file.name}" diunggah ke Library.`);
-      await loadMedia();
+      try {
+        const mType: 'image' | 'video' | 'audio' = file.type.startsWith('video')
+          ? 'video'
+          : file.type.startsWith('audio')
+          ? 'audio'
+          : 'image';
+        const cat: MediaCategory =
+          mType === 'video' ? 'Videos' : mType === 'audio' ? 'Audio' : 'Worship Backgrounds';
+        await api.uploadMedia({
+          filename: file.name,
+          title: file.name.replace(/\.[^.]+$/, ''),
+          category: cat,
+          mediaType: mType,
+          mimeType: file.type || 'application/octet-stream',
+          dataBase64: String(reader.result || ''),
+          folder: 'Impor Lokal',
+        });
+        notify(`Media "${file.name}" siap dipakai di Operator & Proyektor.`);
+        await loadMedia();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Gagal mengunggah media');
+      } finally {
+        setUploadingMedia(false);
+      }
     };
     reader.readAsDataURL(file);
   };
 
-  const applyBackground = (url: string, bgType: 'image' | 'video', target: 'preview' | 'live' | 'all') => {
-    if (target === 'preview') {
-      setPreviewState((prev) =>
-        prev.item
-          ? {
-              ...prev,
-              item: { ...prev.item, backgroundUrl: url, backgroundType: bgType },
-            }
-          : prev
-      );
-      notify('Background diterapkan ke Preview.');
-    } else if (target === 'live' && liveState.item) {
-      void updateLive({
-        item: { ...liveState.item, backgroundUrl: url, backgroundType: bgType },
-        activeMediaUrl: null,
-        activeMediaType: null,
-      });
-      notify('Background diterapkan ke Live Display.');
-    } else if (target === 'all') {
-      const updatedPlaylist = playlist.map((item) => ({
-        ...item,
-        backgroundUrl: url,
-        backgroundType: bgType,
-      }));
-      void setPlaylistAndSync(updatedPlaylist);
-      setPreviewState((prev) =>
-        prev.item ? { ...prev, item: { ...prev.item, backgroundUrl: url, backgroundType: bgType } } : prev
-      );
-      notify(`Background diterapkan ke seluruh ${updatedPlaylist.length} item Schedule.`);
-    }
-  };
-
-  const handleSaveScheduleToService = async () => {
-    if (playlist.length === 0) {
-      notify('Schedule masih kosong untuk disimpan.');
-      return;
-    }
-    const items = playlist.map((pl, idx) => ({
-      id: `srv-saved-${idx + 1}`,
-      orderType: (pl.type === 'song' ? 'worship' : pl.type === 'bible' ? 'bible' : 'announcement') as
-        | 'worship'
-        | 'bible'
-        | 'announcement',
-      title: pl.title,
-      durationMin: 5,
-      songId: pl.sourceId,
-      bibleRef: pl.type === 'bible' ? pl.subtitle : undefined,
-      contentText: pl.slides.map((s) => `[${s.label}]\n${s.text}`).join('\n\n'),
-      notes: pl.operatorNotes,
-      backgroundUrl: pl.backgroundUrl,
-    }));
-    const created = await api.createService({
-      title: `Schedule Ibadah (${new Date().toLocaleDateString('id-ID')})`,
-      theme: playlist[0]?.title || 'Ibadah Raya',
-      serviceDate: new Date().toISOString().slice(0, 10),
-      isTemplate: false,
-      items,
-    });
-    const refreshed = await api.getServices();
-    setServices(refreshed);
-    setSelectedServiceId(created.id);
-    notify('Schedule saat ini tersimpan ke Worship Planner SQLite!');
-  };
-
-  const activeTrack = playerQueue[playerIdx] ?? null;
-  const triggerLocalPlayerFadeOut = () => {
-    const el = playerRef.current;
-    if (!el) return;
-    const startVol = el.volume;
-    const steps = 15;
-    const durMs = Math.max(800, (settings.media.fadeDurationSec || 3) * 1000);
-    let i = 0;
-    const timer = window.setInterval(() => {
-      i += 1;
-      const r = 1 - i / steps;
-      const v = Math.max(0, startVol * r * r);
-      el.volume = v;
-      setPlayerVolume(Number(v.toFixed(2)));
-      if (i >= steps) window.clearInterval(timer);
-    }, Math.round(durMs / steps));
-    notify('Fade Out Audio aktif — video tetap berjalan halus.');
-  };
-
-  // AI Studio Quick Actions inside Dock (Google Workflow AI -> .webp / .webm)
-  const handleAiGenerateBackground = async () => {
+  // --- Free Google AI Dock Actions ---
+  const handleGenerateSermonSlides = async () => {
+    if (!sermonNotes.trim()) return;
     setAiBusy(true);
     try {
-      const res = await api.generateAiImage({
-        prompt: aiPrompt,
-        aspectRatio: '16:9',
-        model: aiImgModel,
-        enhancePrompt: aiEnhancePrompt,
-        title: 'AI Worship BG (.webp)',
-      });
-      setAiLastImgUrl(res.url);
-      setAiLastInteractionId(res.interactionId ?? null);
-      setAiWorkflowSteps(res.workflowSteps ?? []);
+      const res = await api.buildSermonSlides(sermonNotes, sermonTitle);
+      setSermonResult(res);
+      notify(`Slide khotbah "${res.title}" (${res.slides.length} slide) siap!`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal membuat slide khotbah');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleGenerateFreeBackdrop = async () => {
+    if (!backdropPrompt.trim()) return;
+    setAiBusy(true);
+    try {
+      const res = await api.generateFreeBackdrop({ prompt: backdropPrompt, mood: backdropMood });
+      setBackdropResult(res);
       await loadMedia();
       applyBackground(res.url, 'image', 'preview');
-      notify('Background AI (.webp) dibuat lewat Google Workflow AI & dipasang di Preview!');
+      notify(`Latar "${res.title}" dibuat gratis oleh Google AI & dipasang di Preview!`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Gagal membuat gambar AI');
+      notify(err instanceof Error ? err.message : 'Gagal membuat latar gratis');
     } finally {
       setAiBusy(false);
     }
   };
 
-  const handleAiGenerateVideo = async () => {
+  const handleGenerateAnnouncementSlides = async () => {
+    if (!annRawText.trim()) return;
     setAiBusy(true);
     try {
-      const res = await api.generateAiVideo({
-        prompt: aiPrompt,
-        aspectRatio: '16:9',
-        duration: '5s',
-        previousInteractionId: aiLastInteractionId ?? undefined,
-        title: 'AI Motion BG (.webm)',
-      });
-      setAiLastVidUrl(res.url);
-      await loadMedia();
-      applyBackground(res.url, 'video', 'preview');
-      notify('Motion Video AI (.webm) selesai dibuat & dipasang di Preview!');
+      const res = await api.buildAnnouncementSlides(annRawText);
+      setAnnResult(res);
+      notify(`Warta Jemaat (${res.slides.length} slide) + teks Live Alert siap!`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Gagal membuat video AI (.webm)');
+      notify(err instanceof Error ? err.message : 'Gagal memformat warta jemaat');
     } finally {
       setAiBusy(false);
     }
   };
 
-  const handleAiDesign = async () => {
-    setAiBusy(true);
-    try {
-      const res = await api.runDesignAssistant(aiDesignTopic, 'worship_theme');
-      setAiDesignResult(res.result);
-      if (res.result.imagePrompt) setAiPrompt(res.result.imagePrompt);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Gagal menjalankan AI Design Assistant');
-    } finally {
-      setAiBusy(false);
-    }
+  // --- Reflow Display Mode FIX (always uses previewState.item.rawLyrics, never stale editorState) ---
+  const handleChangeDisplayMode = (mode: LyricsDisplayMode) => {
+    const nextTyp = { ...previewState.typography, displayMode: mode };
+    setPreviewState((p) => {
+      if (!p.item || p.item.type === 'bible') {
+        return { ...p, typography: nextTyp };
+      }
+      const sourceText =
+        p.item.rawLyrics || p.item.slides.map((s) => `[${s.label}]\n${s.text}`).join('\n\n');
+      const reflowed = generateSlidesFromLyrics(sourceText, mode, nextTyp.longTextPolicy);
+      return {
+        ...p,
+        typography: nextTyp,
+        item: { ...p.item, rawLyrics: sourceText, slides: reflowed },
+        slideIndex: 0,
+      };
+    });
   };
 
-  const handleAiWorshipPlan = async () => {
-    setAiBusy(true);
-    try {
-      const res = await api.runWorshipAssistant(aiDesignTopic);
-      setAiWorshipResult(res);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Gagal menjalankan AI Worship Assistant');
-    } finally {
-      setAiBusy(false);
-    }
+  const handleApplyThemePreset = (preset: (typeof THEME_PRESETS)[number]) => {
+    const nextTyp: TypographyConfig = { ...previewState.typography, ...preset.patch };
+    setPreviewState((p) => {
+      if (!p.item || p.item.type === 'bible') {
+        return { ...p, typography: nextTyp };
+      }
+      const sourceText =
+        p.item.rawLyrics || p.item.slides.map((s) => `[${s.label}]\n${s.text}`).join('\n\n');
+      const reflowed = generateSlidesFromLyrics(sourceText, nextTyp.displayMode, nextTyp.longTextPolicy);
+      return {
+        ...p,
+        typography: nextTyp,
+        item: { ...p.item, rawLyrics: sourceText, slides: reflowed },
+        slideIndex: 0,
+      };
+    });
+    notify(`Preset "${preset.name}" diterapkan ke Preview.`);
   };
 
   const previewSlide = previewState.item?.slides?.[previewState.slideIndex] ?? null;
   const liveSlide = liveState.item?.slides?.[liveState.slideIndex] ?? null;
   const currentBookMeta = BIBLE_BOOKS.find((b) => b.nameId === selectedBook) ?? BIBLE_BOOKS[42];
+  const visibleVerses = bibleSearchResults ?? verses;
   const primaryLanUrl = `http://${remoteInfo.lanIps[0] || '127.0.0.1'}:${remoteInfo.port}/?view=remote`;
 
   return (
-    <div className="flex flex-col gap-3 min-h-[calc(100vh-4.5rem)]">
+    <div className="flex flex-col gap-2.5 min-h-[calc(100vh-4.25rem)]">
       {/* 1. EASYWORSHIP PRODUCTION RIBBON */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] px-3 py-2 shadow-sm">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="sm" variant="live" onClick={() => void takePreviewToLive()}>
-            <Send className="h-3.5 w-3.5" /> Go Live (F5)
-          </Button>
-          <Button
-            size="sm"
-            variant={liveState.isBlackScreen ? 'destructive' : 'secondary'}
-            onClick={() => void updateLive({ isBlackScreen: !liveState.isBlackScreen })}
-          >
-            <MonitorOff className="h-3.5 w-3.5" /> Black (B)
-          </Button>
-          <Button
-            size="sm"
-            variant={liveState.isClearScreen ? 'destructive' : 'secondary'}
-            onClick={() => void updateLive({ isClearScreen: !liveState.isClearScreen })}
-          >
-            <EyeOff className="h-3.5 w-3.5" /> Clear (C)
-          </Button>
-          <Button
-            size="sm"
-            variant={liveState.isEmergencyScreen ? 'destructive' : 'secondary'}
-            onClick={() => void updateLive({ isEmergencyScreen: !liveState.isEmergencyScreen })}
-          >
-            <AlertTriangle className="h-3.5 w-3.5" /> Logo / Darurat (E)
-          </Button>
-          <Button
-            size="sm"
-            variant={liveState.isLiveLocked ? 'destructive' : 'outline'}
-            onClick={() => void updateLive({ isLiveLocked: !liveState.isLiveLocked })}
-          >
-            {liveState.isLiveLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-            {liveState.isLiveLocked ? 'Locked' : 'Lock (L)'}
-          </Button>
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] px-3 py-2 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" variant="live" onClick={() => void takePreviewToLive()}>
+              <Send className="h-3.5 w-3.5" /> Go Live (F5)
+            </Button>
+            <Button
+              size="sm"
+              variant={liveState.isLogoScreen ? 'default' : 'secondary'}
+              onClick={() => void updateLive({ isLogoScreen: !liveState.isLogoScreen, isBlackScreen: false })}
+              title="Layar Logo Gereja (Pintasan: G)"
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Logo (G)
+            </Button>
+            <Button
+              size="sm"
+              variant={liveState.isBlackScreen ? 'destructive' : 'secondary'}
+              onClick={() => void updateLive({ isBlackScreen: !liveState.isBlackScreen })}
+              title="Layar Hitam Total (Pintasan: B)"
+            >
+              <MonitorOff className="h-3.5 w-3.5" /> Black (B)
+            </Button>
+            <Button
+              size="sm"
+              variant={liveState.isClearScreen ? 'destructive' : 'secondary'}
+              onClick={() => void updateLive({ isClearScreen: !liveState.isClearScreen })}
+              title="Bersihkan Teks Saja, Latar Tetap Tampil (Pintasan: C)"
+            >
+              <EyeOff className="h-3.5 w-3.5" /> Clear (C)
+            </Button>
+            <Button
+              size="sm"
+              variant={liveState.alertVisible || alertBarOpen ? 'default' : 'secondary'}
+              onClick={() => {
+                setAlertDraft(liveState.alertMessage || alertDraft);
+                setAlertBarOpen((v) => !v);
+              }}
+              title="Pesan Lower-Third (mis. Panggilan Parkir / Orang Tua Sekolah Minggu)"
+            >
+              <Bell className="h-3.5 w-3.5" /> Alert {liveState.alertVisible ? 'ON' : ''}
+            </Button>
+            <Button
+              size="sm"
+              variant={liveState.isLiveLocked ? 'destructive' : 'outline'}
+              onClick={() => void updateLive({ isLiveLocked: !liveState.isLiveLocked })}
+              title="Kunci Live agar tidak berubah tak sengaja (Pintasan: L)"
+            >
+              {liveState.isLiveLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+              {liveState.isLiveLocked ? 'Locked' : 'Lock (L)'}
+            </Button>
+          </div>
+
+          {/* Active Live Media Strip + Output Popups */}
+          <div className="flex flex-wrap items-center gap-2">
+            {liveState.activeMediaUrl && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-50 dark:bg-cyan-950/30 px-2.5 py-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => void updateLive({ mediaIsPlaying: !liveState.mediaIsPlaying })}
+                  className="text-cyan-700 dark:text-cyan-300 hover:opacity-80"
+                  title={liveState.mediaIsPlaying ? 'Jeda Media Proyektor' : 'Putar Media Proyektor'}
+                >
+                  {liveState.mediaIsPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                </button>
+                <span className="text-[11px] font-mono tabular-nums text-cyan-800 dark:text-cyan-200">
+                  Vol {Math.round((liveState.mediaVolume ?? 1) * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => fadeOutLiveAudio()}
+                  className="rounded bg-amber-500/15 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-200 hover:bg-amber-500/25"
+                >
+                  Fade Audio
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void updateLive({ activeMediaUrl: null, activeMediaType: null, mediaIsPlaying: false, mediaVolume: 1 })
+                  }
+                  className="text-slate-500 hover:text-rose-500"
+                  title="Hentikan Media Proyektor"
+                >
+                  <Square className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
+            <a
+              href="/?view=projector"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              Proyektor <ExternalLink className="h-3 w-3" />
+            </a>
+            <a
+              href="/?view=stage"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              Stage <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
         </div>
 
-        {/* Active Live Media Strip + Output Popups */}
-        <div className="flex flex-wrap items-center gap-2">
-          {liveState.activeMediaUrl && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-950/20 px-2.5 py-1 text-xs">
-              <button
-                onClick={() => void updateLive({ mediaIsPlaying: !liveState.mediaIsPlaying })}
-                className="text-cyan-300 hover:text-white"
-                title={liveState.mediaIsPlaying ? 'Jeda Media Proyektor' : 'Putar Media Proyektor'}
+        {/* Inline EasyWorship Lower-Third Live Alert Bar */}
+        {alertBarOpen && (
+          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400 whitespace-nowrap">
+              Live Alert Proyektor:
+            </span>
+            <Input
+              value={alertDraft}
+              onChange={(e) => setAlertDraft(e.target.value)}
+              placeholder='Contoh: "Pemilik kendaraan B 1234 ABC mohon memindahkan mobil" atau "Orang tua dari Ananda Budi harap ke Ruang Sekolah Minggu"'
+              className="h-8 flex-1 min-w-[240px] text-xs"
+            />
+            <Button
+              size="sm"
+              variant="live"
+              className="h-8 text-xs"
+              disabled={!alertDraft.trim()}
+              onClick={() => {
+                void updateLive({ alertMessage: alertDraft.trim(), alertVisible: true });
+                notify('Live Alert ditampilkan di bagian bawah proyektor.');
+              }}
+            >
+              Tampilkan Alert
+            </Button>
+            {liveState.alertVisible && (
+              <Button
+                size="sm"
+                variant="destructive"
+                className="h-8 text-xs"
+                onClick={() => {
+                  void updateLive({ alertVisible: false });
+                  notify('Live Alert dimatikan.');
+                }}
               >
-                {liveState.mediaIsPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              </button>
-              <span className="text-[11px] text-cyan-200 tabular-nums">
-                Vol {Math.round((liveState.mediaVolume ?? 1) * 100)}%
-              </span>
-              <button
-                onClick={() => fadeOutLiveAudio()}
-                className="rounded bg-amber-600/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-600/40"
-              >
-                Fade Audio
-              </button>
-              <button
-                onClick={() => void updateLive({ activeMediaUrl: null, activeMediaType: null, mediaIsPlaying: false, mediaVolume: 1 })}
-                className="text-slate-400 hover:text-rose-400"
-                title="Hentikan Media Proyektor"
-              >
-                <Square className="h-3 w-3" />
-              </button>
-            </div>
-          )}
-
-          <a
-            href="/?view=projector"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            Proyektor <ExternalLink className="h-3 w-3" />
-          </a>
-          <a
-            href="/?view=stage"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            Stage <ExternalLink className="h-3 w-3" />
-          </a>
-        </div>
+                Matikan Alert
+              </Button>
+            )}
+            <button
+              type="button"
+              onClick={() => setAlertBarOpen(false)}
+              className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+              aria-label="Tutup panel alert"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 2. UPPER TRIPLE-VIEW DECK: SCHEDULE | PREVIEW | LIVE */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-2.5">
         {/* LEFT COLUMN: SCHEDULE (URUTAN IBADAH) */}
-        <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] flex flex-col h-[390px]">
+        <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] flex flex-col h-[395px]">
           <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <CalendarDays className="h-4 w-4 text-violet-400" />
-              <span className="font-display font-semibold text-xs uppercase tracking-wider text-slate-800 dark:text-slate-100">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <CalendarDays className="h-4 w-4 text-violet-500 dark:text-violet-400 shrink-0" />
+              <span className="font-display font-semibold text-xs uppercase tracking-wider text-slate-800 dark:text-slate-100 tabular-nums">
                 Schedule ({playlist.length})
               </span>
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 shrink-0">
               <button
+                type="button"
                 onClick={() => void handleSaveScheduleToService()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-700 text-slate-300 hover:bg-slate-800"
-                title="Simpan Schedule ini ke Worship Planner SQLite"
+                className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                title="Simpan Schedule ke Jadwal Ibadah"
               >
-                <Save className="h-3 w-3 text-cyan-400" />
+                <Save className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
               </button>
               <button
+                type="button"
                 onClick={() => setAiLiturgyOpen(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-violet-600/20 text-violet-300 border border-violet-500/30 hover:bg-violet-600/30"
-                title="Susun Urutan Ibadah Otomatis dengan Google AI"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-violet-600/15 text-violet-700 dark:text-violet-300 border border-violet-500/30 hover:bg-violet-600/25"
+                title="Susun Urutan Ibadah Otomatis dengan Google AI Gratis"
               >
                 <Sparkles className="h-3 w-3" /> AI Liturgi
               </button>
               <button
+                type="button"
                 onClick={() => setQuickItemModalOpen(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-700 text-slate-300 hover:bg-slate-800"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <Plus className="h-3 w-3" /> Item
               </button>
               {playlist.length > 0 && (
                 <button
+                  type="button"
                   onClick={() => {
                     void setPlaylistAndSync([]);
                     notify('Schedule dibersihkan.');
                   }}
-                  className="p-1 rounded-md border border-slate-700 text-slate-400 hover:text-rose-400"
+                  className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-500"
                   title="Kosongkan Schedule"
                 >
                   <Trash2 className="h-3 w-3" />
@@ -999,10 +1179,10 @@ export function EasyWorshipConsole() {
             <select
               value={selectedServiceId}
               onChange={(e) => setSelectedServiceId(e.target.value)}
-              className="flex-1 min-w-0 h-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 text-xs"
+              className="flex-1 min-w-0 h-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0D14] text-slate-900 dark:text-slate-100 px-2 text-xs"
             >
               {services.map((s) => (
-                <option key={s.id} value={s.id} className="bg-[#111420]">
+                <option key={s.id} value={s.id}>
                   {s.isTemplate ? `[Template] ${s.title}` : s.title}
                 </option>
               ))}
@@ -1010,7 +1190,7 @@ export function EasyWorshipConsole() {
             <Button
               size="sm"
               variant="secondary"
-              className="h-7 px-2 text-[11px]"
+              className="h-7 px-2.5 text-[11px]"
               onClick={() => void loadServiceIntoSchedule(selectedServiceId)}
             >
               Muat
@@ -1028,58 +1208,66 @@ export function EasyWorshipConsole() {
                   onDoubleClick={() => void sendItemDirectlyToLive(item, 0)}
                   className={`group rounded-lg px-2.5 py-2 border cursor-pointer transition-colors flex items-center justify-between gap-2 ${
                     isLive
-                      ? 'border-cyan-500/60 bg-cyan-950/25'
+                      ? 'border-cyan-500/70 bg-cyan-50 dark:bg-cyan-950/30'
                       : isPreview
-                      ? 'border-violet-500/60 bg-violet-950/25'
-                      : 'border-slate-200 dark:border-slate-800/80 hover:border-slate-600'
+                      ? 'border-violet-500/70 bg-violet-50 dark:bg-violet-950/30'
+                      : 'border-slate-200 dark:border-slate-800/80 hover:border-slate-400 dark:hover:border-slate-600'
                   }`}
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-mono text-slate-500">{idx + 1}.</span>
+                      <span className="text-[10px] font-mono tabular-nums text-slate-500">{idx + 1}.</span>
                       <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
                         {item.title}
                       </span>
                     </div>
-                    <p className="text-[10px] text-slate-500 truncate pl-4">
+                    <p className="text-[10px] text-slate-500 truncate pl-4 tabular-nums">
                       {item.type.toUpperCase()} · {item.slides.length} slide
+                      {isLive ? ' · LIVE' : isPreview ? ' · PREVIEW' : ''}
                     </p>
                   </div>
                   <div className="flex items-center gap-0.5 shrink-0 opacity-80 group-hover:opacity-100">
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         void sendItemDirectlyToLive(item, 0);
                       }}
-                      className="p-1 rounded hover:bg-emerald-500/20 text-emerald-400"
+                      className="p-1 rounded hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400"
                       title="Tayangkan Langsung (Double-click)"
                     >
                       <Play className="h-3 w-3" />
                     </button>
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         movePlaylistItem(idx, -1);
                       }}
-                      className="p-1 rounded hover:bg-slate-800 text-slate-400"
+                      className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400"
+                      title="Naikkan urutan"
                     >
                       <ArrowUp className="h-3 w-3" />
                     </button>
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         movePlaylistItem(idx, 1);
                       }}
-                      className="p-1 rounded hover:bg-slate-800 text-slate-400"
+                      className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400"
+                      title="Turunkan urutan"
                     >
                       <ArrowDown className="h-3 w-3" />
                     </button>
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         removePlaylistItem(idx);
                       }}
-                      className="p-1 rounded hover:bg-rose-950 text-rose-400"
+                      className="p-1 rounded hover:bg-rose-500/15 text-rose-500 dark:text-rose-400"
+                      title="Hapus dari Schedule"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -1095,11 +1283,11 @@ export function EasyWorshipConsole() {
           </div>
         </div>
 
-        {/* CENTER COLUMN: PREVIEW (STRICTLY ISOLATED FROM LIVE) */}
-        <div className="xl:col-span-4 rounded-xl border border-violet-500/30 bg-white dark:bg-[#111420] flex flex-col h-[390px]">
+        {/* CENTER COLUMN: PREVIEW (ISOLATED FROM LIVE) */}
+        <div className="xl:col-span-4 rounded-xl border border-violet-500/35 bg-white dark:bg-[#111420] flex flex-col h-[395px]">
           <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="rounded bg-violet-600/20 border border-violet-500/40 px-1.5 py-0.5 text-[10px] font-bold text-violet-300">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400 shrink-0">
                 PREVIEW
               </span>
               <span className="text-xs font-medium text-slate-900 dark:text-white truncate">
@@ -1108,178 +1296,188 @@ export function EasyWorshipConsole() {
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button
+                type="button"
                 onClick={() =>
-                  setPreviewState((p) => ({
-                    ...p,
-                    slideIndex: Math.max(0, p.slideIndex - 1),
-                  }))
+                  setPreviewState((p) => ({ ...p, slideIndex: Math.max(0, p.slideIndex - 1) }))
                 }
-                className="h-7 px-1.5 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800"
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
                 title="Slide Preview Sebelumnya"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
-              <span className="text-[10px] font-mono text-slate-400 px-0.5">
-                {previewState.item ? `${previewState.slideIndex + 1}/${previewState.item.slides.length}` : '0/0'}
+              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {(previewState.item?.slides.length ?? 0) > 0
+                  ? `${previewState.slideIndex + 1}/${previewState.item?.slides.length}`
+                  : '0/0'}
               </span>
               <button
+                type="button"
                 onClick={() =>
                   setPreviewState((p) => ({
                     ...p,
                     slideIndex: Math.min((p.item?.slides.length ?? 1) - 1, p.slideIndex + 1),
                   }))
                 }
-                className="h-7 px-1.5 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800"
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
                 title="Slide Preview Berikutnya"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
               <button
+                type="button"
                 onClick={handleOpenInlineEdit}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border ${
                   inlineEditMode
-                    ? 'border-cyan-500 bg-cyan-950/30 text-cyan-300'
-                    : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                    ? 'border-violet-500 bg-violet-600/20 text-violet-700 dark:text-violet-200'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
+                title="Edit Lirik Cepat (Aman, tidak mengubah Live)"
               >
                 <Edit3 className="h-3 w-3" /> Edit
               </button>
-              <Button size="sm" variant="live" className="h-7 px-2.5 text-xs" onClick={() => void takePreviewToLive()}>
-                <Send className="h-3 w-3" /> Go Live
+              <Button size="sm" variant="live" className="h-7 px-2.5 text-[11px]" onClick={() => void takePreviewToLive()}>
+                Go Live
               </Button>
             </div>
           </div>
 
           {inlineEditMode ? (
-            <div className="flex-1 p-3 flex flex-col gap-2 overflow-y-auto">
-              <div className="flex items-center justify-between gap-2">
+            <div className="flex-1 p-2.5 flex flex-col gap-2 overflow-y-auto">
+              <div className="flex items-center gap-1.5">
                 <Input
                   value={editorState.title}
                   onChange={(e) => setEditorState((p) => ({ ...p, title: e.target.value }))}
                   placeholder="Judul Lagu / Slide"
-                  className="h-8 text-xs"
+                  className="h-8 text-xs flex-1"
                 />
                 <Button
                   size="sm"
                   variant="secondary"
-                  className="h-8 shrink-0 text-[11px]"
+                  className="h-8 text-[11px] shrink-0"
                   disabled={aiSongBusy}
-                  onClick={() => void handleAiFormatLyrics('inline')}
+                  onClick={() => void handleAiLyricsTransform('inline', 'format')}
+                  title="Rapikan bait & hapus kunci gitar otomatis"
                 >
-                  <Sparkles className="h-3 w-3 text-violet-400" /> AI Rapikan
+                  <Sparkles className="h-3 w-3 text-violet-500" /> AI Rapikan
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-[11px] shrink-0"
+                  disabled={aiSongBusy}
+                  onClick={() => void handleAiLyricsTransform('inline', 'translate')}
+                  title="Buat versi Bilingual Indonesia + Inggris"
+                >
+                  <Languages className="h-3 w-3 text-cyan-500" /> Bilingual
                 </Button>
               </div>
               <Textarea
                 value={editorState.rawLyrics}
                 onChange={(e) => setEditorState((p) => ({ ...p, rawLyrics: e.target.value }))}
-                className="flex-1 min-h-[160px] text-xs font-mono"
-                placeholder="[Bait 1]..."
+                className="flex-1 font-mono text-xs resize-none min-h-[180px]"
+                placeholder="[Bait 1]&#10;Baris pertama&#10;Baris kedua"
               />
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] text-slate-400">
-                  Live tidak terpengaruh sampai klik Go Live.
-                </span>
-                <div className="flex gap-1.5">
-                  <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void handleApplyInlineEditToPreview(false)}>
-                    Ke Preview
+              <div className="flex items-center justify-end gap-1.5">
+                <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setInlineEditMode(false)}>
+                  Batal
+                </Button>
+                <Button size="sm" variant="secondary" className="h-7 text-xs" onClick={() => void handleApplyInlineEditToPreview(false)}>
+                  Terapkan Preview
+                </Button>
+                {editorState.songId && (
+                  <Button size="sm" className="h-7 text-xs" onClick={() => void handleApplyInlineEditToPreview(true)}>
+                    <Save className="h-3 w-3" /> Simpan Lagu
                   </Button>
-                  {editorState.songId && (
-                    <Button size="sm" className="h-7 text-xs" onClick={() => void handleApplyInlineEditToPreview(true)}>
-                      <Save className="h-3 w-3" /> Simpan DB
-                    </Button>
-                  )}
-                </div>
+                )}
               </div>
             </div>
           ) : (
-            <div className="flex-1 p-2.5 flex flex-col gap-2 min-h-0">
-              <div className="aspect-video w-full rounded-lg overflow-hidden border border-slate-800 bg-black shrink-0 max-h-[185px] mx-auto">
+            <div className="flex-1 flex flex-col min-h-0 p-2.5 gap-2">
+              <div className="w-full aspect-video max-h-[195px] mx-auto rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-black">
                 <SlideCanvas
                   slide={previewSlide}
                   fallbackBackgroundUrl={previewState.item?.backgroundUrl}
                   fallbackBackgroundType={previewState.item?.backgroundType}
                   typography={previewState.typography}
+                  churchName={settings.general.churchName}
                   scale={0.21}
                 />
               </div>
 
-              {/* Preview Slide Cards (EasyWorship Section Color-Coded) */}
               <div className="flex-1 overflow-y-auto grid grid-cols-2 gap-1.5 content-start pr-0.5">
-                {(previewState.item?.slides ?? []).map((sl, idx) => {
-                  const accent = getSectionBadgeColor(sl.sectionType);
-                  return (
-                    <button
-                      key={sl.id}
-                      onClick={() => setPreviewState((p) => ({ ...p, slideIndex: idx }))}
-                      onDoubleClick={() => {
-                        if (previewState.item) void sendItemDirectlyToLive(previewState.item, idx);
-                      }}
-                      className={`text-left rounded-lg p-2 border border-l-[3px] transition-colors ${accent.split(' ')[0]} ${
-                        previewState.slideIndex === idx
-                          ? 'border-violet-500 bg-violet-950/35'
-                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-600'
-                      }`}
-                    >
-                      <span className={`text-[10px] font-semibold block truncate ${accent.split(' ')[1]}`}>
-                        {idx + 1}. {sl.label}
-                      </span>
-                      <span className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-2">
-                        {sl.text}
-                      </span>
-                    </button>
-                  );
-                })}
+                {(previewState.item?.slides ?? []).map((sl, idx) => (
+                  <button
+                    key={sl.id}
+                    type="button"
+                    onClick={() => setPreviewState((p) => ({ ...p, slideIndex: idx }))}
+                    onDoubleClick={() => {
+                      if (previewState.item) void sendItemDirectlyToLive(previewState.item, idx);
+                    }}
+                    className={`text-left rounded-lg border px-2 py-1.5 transition-colors ${
+                      previewState.slideIndex === idx
+                        ? 'border-violet-500 bg-violet-50 dark:bg-violet-950/35'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] hover:border-slate-400 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <p className={`text-[10px] font-semibold uppercase tracking-wide truncate ${getSectionLabelColor(sl.sectionType)}`}>
+                      {idx + 1}. {sl.label}
+                    </p>
+                    <p className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-2 leading-snug mt-0.5">
+                      {sl.text}
+                    </p>
+                  </button>
+                ))}
               </div>
             </div>
           )}
         </div>
 
-        {/* RIGHT COLUMN: LIVE OUTPUT MONITOR */}
-        <div className="xl:col-span-5 rounded-xl border border-cyan-500/40 bg-white dark:bg-[#111420] flex flex-col h-[390px]">
+        {/* RIGHT COLUMN: LIVE (ON-AIR PROJECTOR OUTPUT) */}
+        <div className="xl:col-span-5 rounded-xl border border-cyan-500/40 bg-white dark:bg-[#111420] flex flex-col h-[395px]">
           <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <span
-                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                  liveState.isBlackScreen
-                    ? 'bg-slate-800 text-slate-300'
-                    : liveState.item
-                    ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-300'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {liveState.isBlackScreen ? 'BLACK' : liveState.isClearScreen ? 'CLEAR' : liveState.item ? 'LIVE' : 'STANDBY'}
+              <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 shrink-0">
+                LIVE OUTPUT
               </span>
               <span className="text-xs font-medium text-slate-900 dark:text-white truncate">
-                {liveState.item?.title || 'Belum Ada Tayangan Aktif'}
+                {liveState.item?.title || 'Siap Tayang'}
               </span>
             </div>
-
             <div className="flex items-center gap-1 shrink-0">
-              <Button size="sm" variant="secondary" className="h-7 px-2" onClick={() => void prevLiveSlide()}>
+              <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => void prevLiveSlide()} title="Slide Sebelumnya (← / ↑)">
                 <ChevronLeft className="h-3.5 w-3.5" />
               </Button>
-              <span className="text-[11px] font-mono text-slate-400 px-1">
-                {liveState.item ? `${liveState.slideIndex + 1}/${liveState.item.slides.length}` : '0/0'}
+              <span className="text-[11px] font-mono tabular-nums text-cyan-700 dark:text-cyan-300 px-1">
+                {(liveState.item?.slides.length ?? 0) > 0
+                  ? `${liveState.slideIndex + 1}/${liveState.item?.slides.length}`
+                  : '0/0'}
               </span>
-              <Button size="sm" variant="secondary" className="h-7 px-2" onClick={() => void nextLiveSlide()}>
-                <ChevronRight className="h-3.5 w-3.5" />
+              <Button size="sm" variant="live" className="h-7 px-2.5 text-xs" onClick={() => void nextLiveSlide()} title="Slide Berikutnya (→ / ↓ / Spasi)">
+                Next <ChevronRight className="h-3.5 w-3.5" />
               </Button>
-              {playlist.length > 0 && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 px-2 text-[11px]"
-                  onClick={() => void nextScheduleItemToLive()}
-                  title="Lompat ke item Schedule berikutnya & antrekan Preview"
-                >
-                  Item Next →
-                </Button>
-              )}
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 px-2 text-[11px]"
+                onClick={() => void prevScheduleItemToLive()}
+                title="Item Schedule Sebelumnya (PageUp)"
+              >
+                <ChevronLeft className="h-3 w-3" /> Item
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="h-7 px-2 text-[11px]"
+                onClick={() => void nextScheduleItemToLive()}
+                title="Lanjut ke Item Schedule Berikutnya (PageDown)"
+              >
+                Item <ChevronRight className="h-3 w-3" />
+              </Button>
             </div>
           </div>
 
-          <div className="flex-1 p-2.5 flex flex-col gap-2 min-h-0">
-            <div className="aspect-video w-full rounded-lg overflow-hidden border border-cyan-500/30 bg-black shrink-0 max-h-[205px] mx-auto">
+          <div className="flex-1 flex flex-col min-h-0 p-2.5 gap-2">
+            <div className="w-full aspect-video max-h-[205px] mx-auto rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-black">
               <SlideCanvas
                 slide={liveSlide}
                 fallbackBackgroundUrl={liveState.item?.backgroundUrl}
@@ -1287,206 +1485,274 @@ export function EasyWorshipConsole() {
                 typography={liveState.typography}
                 isBlackScreen={liveState.isBlackScreen}
                 isClearScreen={liveState.isClearScreen}
+                isLogoScreen={liveState.isLogoScreen}
+                churchName={settings.general.churchName}
                 isEmergencyScreen={liveState.isEmergencyScreen}
                 emergencyMessage={liveState.emergencyMessage}
+                alertMessage={liveState.alertMessage}
+                alertVisible={liveState.alertVisible}
                 activeMediaUrl={liveState.activeMediaUrl}
                 activeMediaType={liveState.activeMediaType}
                 mediaIsPlaying={liveState.mediaIsPlaying}
-                mediaVolume={liveState.mediaVolume}
+                mediaVolume={0}
                 scale={0.23}
               />
             </div>
 
-            {/* Live Slide Direct Jump Strip (Color-coded by section) */}
             <div className="flex-1 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5 content-start pr-0.5">
-              {(liveState.item?.slides ?? []).map((sl, idx) => {
-                const accent = getSectionBadgeColor(sl.sectionType);
-                return (
-                  <button
-                    key={sl.id}
-                    onClick={() =>
-                      void updateLive({
-                        slideIndex: idx,
-                        isBlackScreen: false,
-                        isClearScreen: false,
-                        isEmergencyScreen: false,
-                      })
-                    }
-                    className={`text-left rounded-lg p-1.5 border border-l-[3px] transition-colors ${accent.split(' ')[0]} ${
-                      liveState.slideIndex === idx
-                        ? 'border-cyan-400 bg-cyan-950/35'
-                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-600'
-                    }`}
-                  >
-                    <span className={`text-[10px] font-semibold block truncate ${accent.split(' ')[1]}`}>
-                      {idx + 1}. {sl.label}
-                    </span>
-                    <span className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-1">
-                      {sl.text}
-                    </span>
-                  </button>
-                );
-              })}
+              {(liveState.item?.slides ?? []).map((sl, idx) => (
+                <button
+                  key={sl.id}
+                  type="button"
+                  onClick={() =>
+                    void updateLive({
+                      slideIndex: idx,
+                      isBlackScreen: false,
+                      isClearScreen: false,
+                      isLogoScreen: false,
+                    })
+                  }
+                  className={`text-left rounded-lg border px-2 py-1.5 transition-colors ${
+                    liveState.slideIndex === idx
+                      ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-950/35'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] hover:border-slate-400 dark:hover:border-slate-600'
+                  }`}
+                >
+                  <p className={`text-[10px] font-semibold uppercase tracking-wide truncate ${getSectionLabelColor(sl.sectionType)}`}>
+                    {idx + 1}. {sl.label}
+                  </p>
+                  <p className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-2 leading-snug mt-0.5">
+                    {sl.text}
+                  </p>
+                </button>
+              ))}
+              {(!liveState.item || liveState.item.slides.length === 0) && (
+                <p className="col-span-full text-xs text-slate-500 text-center py-4">
+                  Klik &quot;Go Live (F5)&quot; atau klik ganda lagu/ayat untuk menayangkan ke proyektor.
+                </p>
+              )}
             </div>
           </div>
         </div>
       </div>
 
-      {/* 3. LOWER RESOURCE DOCK (ALL EASYWORSHIP MODULES IN ONE UNIFIED SCREEN) */}
-      <div className="flex-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] flex flex-col min-h-[340px]">
-        {/* Dock Tab Bar */}
-        <div className="px-3 pt-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto">
-          {[
-            { id: 'songs', label: 'Lagu & FTS5', icon: Music2 },
-            { id: 'bible', label: 'Alkitab & Voice', icon: BookOpen },
-            { id: 'media', label: 'Media & Latar', icon: ImageIcon },
-            { id: 'player', label: 'Media Player', icon: Film },
-            { id: 'themes', label: 'Tema & Lirik', icon: Palette },
-            { id: 'ai', label: 'Google AI Studio', icon: Sparkles },
-            { id: 'stage_remote', label: 'Stage & Remote LAN', icon: Tv2 },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id as ResourceTab)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border-b-2 whitespace-nowrap transition-colors ${
-                  active
-                    ? 'border-cyan-400 text-cyan-400 bg-cyan-950/15 rounded-t-lg'
-                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
+      {/* 3. LOWER UNIFIED EASYWORSHIP RESOURCE DOCK (6 FOCUSED TABS) */}
+      <div className="flex-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] flex flex-col min-h-[285px]">
+        <div className="px-2.5 pt-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto">
+          {(
+            [
+              ['songs', 'Lagu', Music2],
+              ['bible', 'Alkitab', BookOpen],
+              ['media', 'Media', Film],
+              ['themes', 'Tema & Teks', Palette],
+              ['ai', 'Google AI (Gratis)', Sparkles],
+              ['stage_remote', 'Stage & Remote', Tv2],
+            ] as const
+          ).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 whitespace-nowrap transition-colors ${
+                activeTab === id
+                  ? 'border-violet-500 text-violet-700 dark:text-white bg-violet-500/10 rounded-t-lg'
+                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
 
-        {/* TAB 1: SONGS & FTS5 SMART SEARCH */}
+        {/* TAB 1: SONGS LIBRARY */}
         {activeTab === 'songs' && (
-          <div className="p-3 grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1">
-            <div className="lg:col-span-7 flex flex-col gap-2.5">
-              <div className="flex flex-wrap gap-2">
-                <div className="relative flex-1 min-w-[200px]">
-                  <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
+          <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3">
+            <div className="lg:col-span-5 flex flex-col gap-2">
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                   <Input
                     value={songQuery}
                     onChange={(e) => setSongQuery(e.target.value)}
-                    placeholder='Cari judul atau penggalan lirik (mis. "Bagaikan bahtera")...'
-                    className="h-8 pl-8 text-xs"
+                    placeholder="Cari judul, lirik, atau tema lagu..."
+                    className="pl-8 h-8 text-xs"
                   />
                 </div>
-                <Button size="sm" variant="secondary" className="h-8 text-xs" disabled={aiSongBusy} onClick={() => void handleAiSongSearch()}>
-                  <Sparkles className="h-3.5 w-3.5 text-violet-400" /> AI Tema
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-8 text-xs shrink-0"
+                  disabled={aiSongBusy}
+                  onClick={() => void handleAiSongSearch()}
+                  title="Cari lagu lokal berdasarkan tema atau perasaan dengan Google AI"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-violet-500" /> AI Tema
                 </Button>
-                <label className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-700 text-xs cursor-pointer hover:bg-slate-800">
-                  <FileUp className="h-3.5 w-3.5 text-cyan-400" /> Impor .txt
+                <label
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                  title="Impor file lirik .txt"
+                >
+                  <FileUp className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" /> .txt
                   <input
                     type="file"
-                    accept=".txt,.usr,.cho"
+                    accept=".txt"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (!f) return;
-                      const r = new FileReader();
-                      r.onload = async () => {
+                      const reader = new FileReader();
+                      reader.onload = async () => {
+                        const raw = String(reader.result || '').trim();
+                        if (!raw) return;
+                        const title = f.name.replace(/\.txt$/i, '');
                         await api.createSong({
-                          title: f.name.replace(/\.(txt|usr|cho)$/i, ''),
-                          artist: 'Impor Lokal',
-                          rawLyrics: String(r.result || ''),
+                          title,
+                          artist: 'Impor TXT',
+                          category: 'Pujian & Penyembahan',
+                          rawLyrics: raw,
+                          slides: generateSlidesFromLyrics(raw, previewState.typography.displayMode),
                         });
-                        notify('Lagu berhasil diimpor.');
                         await loadSongs();
+                        notify(`Lagu "${title}" diimpor dari .txt.`);
                       };
-                      r.readAsText(f);
+                      reader.readAsText(f);
                     }}
                   />
                 </label>
                 <Button
                   size="sm"
-                  className="h-8 text-xs"
+                  className="h-8 text-xs shrink-0"
                   onClick={() => {
-                    setSongForm({ id: '', title: '', artist: '', category: 'Pujian & Penyembahan', theme: '', notes: '', rawLyrics: '[Bait 1]\n\n[Chorus]\n' });
+                    setSongForm({
+                      id: '',
+                      title: '',
+                      artist: '',
+                      category: 'Pujian & Penyembahan',
+                      theme: '',
+                      notes: '',
+                      rawLyrics: '[Bait 1]\n\n[Chorus]\n',
+                    });
                     setSongModalOpen(true);
                   }}
                 >
-                  <Plus className="h-3.5 w-3.5" /> Lagu Baru
+                  <Plus className="h-3.5 w-3.5" /> Lagu
                 </Button>
               </div>
 
-              <div className="flex items-center gap-1 overflow-x-auto pb-1">
-                {SONG_CATEGORIES.map((c) => (
+              <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                {SONG_CATEGORIES.map((cat) => (
                   <button
-                    key={c}
-                    onClick={() => setSongCategory(c)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap ${
-                      songCategory === c ? 'bg-violet-600 text-white' : 'bg-slate-800/60 text-slate-300'
+                    key={cat}
+                    type="button"
+                    onClick={() => setSongCategory(cat)}
+                    className={`px-2 py-0.5 rounded-md text-[11px] whitespace-nowrap ${
+                      songCategory === cat
+                        ? 'bg-violet-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    {c}
+                    {cat}
                   </button>
                 ))}
               </div>
 
               {aiSongTip && (
-                <div className="rounded-lg border border-violet-500/30 bg-violet-950/20 px-3 py-1.5 text-[11px] text-violet-200 flex items-center justify-between">
+                <div className="rounded-lg border border-violet-500/30 bg-violet-50 dark:bg-violet-950/30 px-2.5 py-1.5 text-[11px] text-violet-800 dark:text-violet-200 flex items-center justify-between gap-2">
                   <span>{aiSongTip}</span>
-                  <button onClick={() => setAiSongTip(null)} className="text-slate-400 hover:text-white ml-2">
-                    ×
+                  <button type="button" onClick={() => setAiSongTip(null)} className="text-slate-400 hover:text-slate-900 dark:hover:text-white shrink-0">
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
 
-              <div className="max-h-[210px] overflow-y-auto space-y-1 pr-1">
+              <div className="max-h-[185px] overflow-y-auto space-y-1 pr-1">
                 {songs.map((song) => (
                   <div
                     key={song.id}
                     onClick={() => setSelectedSong(song)}
                     onDoubleClick={() => sendPlaylistItemToPreview(songToPlaylistItem(song), 0)}
-                    className={`rounded-lg px-3 py-2 border cursor-pointer flex items-center justify-between gap-2 ${
+                    className={`rounded-lg px-2.5 py-1.5 border cursor-pointer flex items-center justify-between gap-2 ${
                       selectedSong?.id === song.id
-                        ? 'border-violet-500 bg-violet-950/20'
-                        : 'border-slate-800/70 hover:border-slate-700'
+                        ? 'border-violet-500 bg-violet-50 dark:bg-violet-950/30'
+                        : 'border-slate-200 dark:border-slate-800/80 hover:border-slate-400 dark:hover:border-slate-600'
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-white truncate">{song.title}</p>
-                      <p className="text-[11px] text-slate-400 truncate">
-                        {song.artist || 'Koleksi Lokal'} · {song.category}
+                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">{song.title}</p>
+                      <p className="text-[10px] text-slate-500 truncate">
+                        {song.artist || 'Jemaat'} · {song.category}
                       </p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={(e) => { e.stopPropagation(); sendPlaylistItemToPreview(songToPlaylistItem(song), 0); }}>
-                        Preview
-                      </Button>
-                      <Button size="sm" variant="secondary" className="h-6 px-2 text-[10px]" onClick={(e) => { e.stopPropagation(); void addToPlaylist(songToPlaylistItem(song)); }}>
-                        + Schedule
-                      </Button>
-                      <Button size="sm" variant="live" className="h-6 px-2 text-[10px]" onClick={(e) => { e.stopPropagation(); void sendItemDirectlyToLive(songToPlaylistItem(song), 0); }}>
-                        Live
-                      </Button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void addToPlaylist(songToPlaylistItem(song));
+                        }}
+                        className="p-1 rounded hover:bg-violet-500/15 text-violet-600 dark:text-violet-300"
+                        title="Tambah ke Schedule"
+                      >
+                        <ListPlus className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void sendItemDirectlyToLive(songToPlaylistItem(song), 0);
+                        }}
+                        className="p-1 rounded hover:bg-cyan-500/15 text-cyan-600 dark:text-cyan-300"
+                        title="Tayangkan Langsung"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
                 ))}
               </div>
             </div>
 
-            {/* Selected Song Slides Strip */}
-            <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0B0D14] p-3 flex flex-col gap-2">
+            {/* Selected Song Preview & Actions */}
+            <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3 flex flex-col gap-2">
               {selectedSong ? (
                 <>
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
                     <div className="min-w-0">
-                      <h3 className="text-xs font-bold text-white truncate">{selectedSong.title}</h3>
-                      <p className="text-[11px] text-slate-400 truncate">{selectedSong.theme || selectedSong.artist}</p>
+                      <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{selectedSong.title}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {selectedSong.artist || 'Tim Pujian'} · {selectedSong.category}
+                      </p>
                     </div>
-                    <div className="flex gap-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Button
                         size="sm"
                         variant="outline"
-                        className="h-7 px-2 text-[11px]"
+                        className="h-7 text-xs"
+                        onClick={() => sendPlaylistItemToPreview(songToPlaylistItem(selectedSong), 0)}
+                      >
+                        Preview
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-7 text-xs"
+                        onClick={() => void addToPlaylist(songToPlaylistItem(selectedSong))}
+                      >
+                        <ListPlus className="h-3.5 w-3.5" /> + Schedule
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="live"
+                        className="h-7 text-xs"
+                        onClick={() => void sendItemDirectlyToLive(songToPlaylistItem(selectedSong), 0)}
+                      >
+                        <Send className="h-3 w-3" /> Live
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
                         onClick={() => {
                           setSongForm({
                             id: selectedSong.id,
@@ -1499,60 +1765,64 @@ export function EasyWorshipConsole() {
                           });
                           setSongModalOpen(true);
                         }}
+                        title="Edit Lagu"
                       >
-                        <Edit3 className="h-3 w-3" /> Edit
+                        <Edit3 className="h-3.5 w-3.5" />
                       </Button>
                       <Button
                         size="sm"
-                        variant="destructive"
-                        className="h-7 px-2 text-[11px]"
+                        variant="ghost"
+                        className="h-7 px-2 text-xs text-rose-500 hover:text-rose-600"
                         onClick={async () => {
                           await api.deleteSong(selectedSong.id);
-                          notify('Lagu dihapus.');
                           await loadSongs();
+                          notify(`Lagu "${selectedSong.title}" dihapus.`);
                         }}
+                        title="Hapus Lagu"
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <Trash2 className="h-3.5 w-3.5" />
                       </Button>
                     </div>
                   </div>
-                  <div className="max-h-[210px] overflow-y-auto grid grid-cols-2 gap-1.5">
-                    {selectedSong.slides.map((sl, idx) => (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-[165px] overflow-y-auto pr-1">
+                    {generateSlidesFromLyrics(selectedSong.rawLyrics, previewState.typography.displayMode).map((sl, i) => (
                       <button
                         key={sl.id}
-                        onClick={() => sendPlaylistItemToPreview(songToPlaylistItem(selectedSong), idx)}
-                        onDoubleClick={() => void sendItemDirectlyToLive(songToPlaylistItem(selectedSong), idx)}
-                        className="text-left rounded-lg border border-slate-800 p-2 hover:border-violet-500/50 bg-[#121521]"
+                        type="button"
+                        onClick={() => sendPlaylistItemToPreview(songToPlaylistItem(selectedSong), i)}
+                        onDoubleClick={() => void sendItemDirectlyToLive(songToPlaylistItem(selectedSong), i)}
+                        className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] p-2 hover:border-violet-500 transition-colors"
                       >
-                        <span className="text-[10px] font-semibold text-violet-400 block">{sl.label}</span>
-                        <span className="text-[11px] text-slate-200 line-clamp-2">{sl.text}</span>
+                        <p className={`text-[10px] font-semibold uppercase ${getSectionLabelColor(sl.sectionType)}`}>
+                          {i + 1}. {sl.label}
+                        </p>
+                        <p className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-2 mt-0.5">{sl.text}</p>
                       </button>
                     ))}
                   </div>
                 </>
               ) : (
-                <p className="text-xs text-slate-500 m-auto">Pilih lagu untuk melihat rincian slide.</p>
+                <p className="text-xs text-slate-500 m-auto">Pilih lagu di daftar kiri.</p>
               )}
             </div>
           </div>
         )}
 
-        {/* TAB 2: BIBLE & OFFLINE VOICE SEARCH */}
+        {/* TAB 2: BIBLE & VOICE SEARCH (Multi-Verse EasyWorship Flow) */}
         {activeTab === 'bible' && (
           <div className="p-3 space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={selectedVersionId}
                 onChange={(e) => setSelectedVersionId(e.target.value)}
-                className="h-8 rounded-lg border border-slate-700 bg-[#0E111A] px-2 text-xs text-white"
+                className="h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0D14] text-slate-900 dark:text-slate-100 px-2 text-xs"
               >
                 {versions.map((v) => (
                   <option key={v.id} value={v.id}>
-                    {v.code} — {v.name} ({v.verseCount})
+                    {v.code} — {v.name}
                   </option>
                 ))}
               </select>
-
               <select
                 value={selectedBook}
                 onChange={(e) => {
@@ -1560,42 +1830,47 @@ export function EasyWorshipConsole() {
                   setSelectedChapter(1);
                   setBibleSearchResults(null);
                 }}
-                className="h-8 rounded-lg border border-slate-700 bg-[#0E111A] px-2 text-xs text-white"
+                className="h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0D14] text-slate-900 dark:text-slate-100 px-2 text-xs"
               >
                 {BIBLE_BOOKS.map((b) => (
                   <option key={b.number} value={b.nameId}>
-                    {b.number}. {b.nameId}
+                    {b.nameId}
                   </option>
                 ))}
               </select>
-
               <select
                 value={selectedChapter}
                 onChange={(e) => {
                   setSelectedChapter(Number(e.target.value));
                   setBibleSearchResults(null);
                 }}
-                className="h-8 rounded-lg border border-slate-700 bg-[#0E111A] px-2 text-xs text-white"
+                className="h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0D14] text-slate-900 dark:text-slate-100 px-2 text-xs w-24"
               >
-                {Array.from({ length: currentBookMeta.chapters }, (_, i) => i + 1).map((c) => (
-                  <option key={c} value={c}>
-                    Pasal {c}
+                {Array.from({ length: currentBookMeta.chapters }, (_, i) => i + 1).map((ch) => (
+                  <option key={ch} value={ch}>
+                    Pasal {ch}
                   </option>
                 ))}
               </select>
 
-              <form onSubmit={(e) => void handleSearchBible(e)} className="flex flex-1 min-w-[220px] gap-1.5">
+              <form onSubmit={(e) => void handleSearchBible(e)} className="flex-1 min-w-[210px] flex gap-1.5">
                 <Input
                   value={bibleSearchQuery}
                   onChange={(e) => setBibleSearchQuery(e.target.value)}
-                  placeholder='Cari "Yohanes 3:16" atau topik (mis. "pengharapan")...'
+                  placeholder='Ketik "Mazmur 23:1-6", "Yohanes 3:16", atau topik...'
                   className="h-8 text-xs"
                 />
-                <Button size="sm" type="submit" variant="secondary" className="h-8 text-xs">
+                <Button type="submit" size="sm" variant="secondary" className="h-8 text-xs">
                   Cari
                 </Button>
-                <Button size="sm" type="button" variant="outline" className="h-8 text-xs" disabled={aiBibleBusy} onClick={() => void handleAiBibleSearch()}>
-                  <Sparkles className="h-3 w-3 text-violet-400" /> AI Ayat
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 text-xs whitespace-nowrap"
+                  disabled={aiBibleBusy}
+                  onClick={() => void handleAiBibleSearch()}
+                >
+                  <Sparkles className="h-3.5 w-3.5" /> AI Ayat
                 </Button>
               </form>
 
@@ -1604,51 +1879,54 @@ export function EasyWorshipConsole() {
                 variant={isListening ? 'destructive' : 'secondary'}
                 className="h-8 text-xs"
                 onClick={() => void toggleVoiceMic()}
+                title="Cari ayat dengan suara"
               >
-                {isListening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5 text-cyan-400" />}
+                {isListening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />}
                 {isListening ? 'Stop' : 'Suara'}
               </Button>
-              <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setVoiceModalOpen(true)}>
-                Model Offline
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs whitespace-nowrap"
+                disabled={syncingBook}
+                onClick={async () => {
+                  setSyncingBook(true);
+                  notify(`Menyimpan seluruh kitab ${selectedBook} ke cache offline SQLite...`);
+                  try {
+                    const res = await api.syncBibleBook(selectedVersionId, selectedBook);
+                    notify(`Kitab ${res.bookName} (${res.chaptersSynced}/${res.chaptersTotal} pasal) siap offline!`);
+                    const refreshed = await api.getBibleVerses(selectedVersionId, selectedBook, selectedChapter);
+                    setVerses(refreshed);
+                  } catch (err) {
+                    notify(err instanceof Error ? err.message : 'Gagal menyinkronkan kitab');
+                  } finally {
+                    setSyncingBook(false);
+                  }
+                }}
+                title="Unduh seluruh pasal kitab ini dari Alkitab API ke SQLite lokal agar siap dipakai tanpa internet"
+              >
+                <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                {syncingBook ? 'Menyimpan...' : 'Simpan Kitab'}
               </Button>
               <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setBibleImportOpen(true)}>
-                <FileUp className="h-3.5 w-3.5 text-cyan-400" /> Impor Alkitab
+                <FileUp className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" /> Impor
               </Button>
-            </div>
-
-            {/* Quick Voice Test Input Strip */}
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-              <span>Perintah suara cepat:</span>
-              {[
-                'Yohanes tiga ayat enam belas',
-                'Mazmur pasal dua puluh tiga',
-                'Cari ayat tentang kasih',
-                'Ayat tentang Tuhan sebagai gembala',
-              ].map((sample) => (
-                <button
-                  key={sample}
-                  onClick={() => void runVoiceSearch(sample)}
-                  className="rounded-md border border-slate-700 px-2 py-0.5 hover:border-cyan-400 text-slate-300"
-                >
-                  &quot;{sample}&quot;
-                </button>
-              ))}
-              {voiceResult && (
-                <span className="text-cyan-300 ml-auto">
-                  [{voiceResult.engineUsed}] Intent: {voiceResult.intent} ({voiceResult.verses.length} hasil)
-                </span>
-              )}
             </div>
 
             {aiBibleSummary && (
-              <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/20 px-3 py-1.5 text-xs text-cyan-200 flex items-center justify-between">
-                <span>{aiBibleSummary}</span>
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-50 dark:bg-cyan-950/25 px-3 py-1.5 text-xs text-cyan-900 dark:text-cyan-200 flex items-center justify-between gap-2">
+                <span>
+                  {aiBibleSummary}
+                  {voiceResult ? ` · ${voiceResult.engineUsed}` : ''}
+                </span>
                 <button
+                  type="button"
                   onClick={() => {
                     setBibleSearchResults(null);
                     setAiBibleSummary(null);
+                    setVoiceResult(null);
                   }}
-                  className="text-slate-400 hover:text-white ml-2"
+                  className="text-slate-500 hover:text-slate-900 dark:hover:text-white shrink-0"
                 >
                   Reset
                 </button>
@@ -1656,36 +1934,73 @@ export function EasyWorshipConsole() {
             )}
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-              <div className="lg:col-span-8 max-h-[200px] overflow-y-auto space-y-1.5 pr-1">
-                {(bibleSearchResults ?? verses).map((v) => (
-                  <div key={`${v.versionId}-${v.id}`} className="rounded-lg border border-slate-800 bg-[#0B0D14] p-2.5 flex items-start justify-between gap-3">
+              <div className="lg:col-span-8 max-h-[195px] overflow-y-auto space-y-1.5 pr-1">
+                {visibleVerses.map((v) => (
+                  <div
+                    key={`${v.versionId}-${v.id}`}
+                    onClick={() => {
+                      const { item, startIndex } = versesToPlaylistItem(visibleVerses, v.id);
+                      sendPlaylistItemToPreview(item, startIndex);
+                    }}
+                    onDoubleClick={() => {
+                      const { item, startIndex } = versesToPlaylistItem(visibleVerses, v.id);
+                      void sendItemDirectlyToLive(item, startIndex);
+                    }}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] hover:border-cyan-500/50 cursor-pointer p-2.5 flex items-start justify-between gap-3 transition-colors"
+                  >
                     <div className="min-w-0">
-                      <span className="text-[11px] font-bold text-cyan-400">
+                      <span className="text-[11px] font-bold text-cyan-700 dark:text-cyan-400 tabular-nums">
                         {v.bookName} {v.chapter}:{v.verse} ({v.versionCode || 'TB'})
                       </span>
-                      <p className="text-xs text-slate-200 mt-0.5">{v.text}</p>
+                      <p className="text-xs text-slate-800 dark:text-slate-200 mt-0.5 leading-relaxed">{v.text}</p>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => sendPlaylistItemToPreview(verseToPlaylistItem(v), 0)}>
+                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2 text-[10px]"
+                        onClick={() => {
+                          const { item, startIndex } = versesToPlaylistItem(visibleVerses, v.id);
+                          sendPlaylistItemToPreview(item, startIndex);
+                        }}
+                      >
                         Preview
                       </Button>
-                      <Button size="sm" variant="secondary" className="h-6 px-2 text-[10px]" onClick={() => void addToPlaylist(verseToPlaylistItem(v))}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-6 px-2 text-[10px]"
+                        onClick={() => {
+                          const { item } = versesToPlaylistItem([v]);
+                          void addToPlaylist(item);
+                        }}
+                      >
                         + Sched
                       </Button>
-                      <Button size="sm" variant="live" className="h-6 px-2 text-[10px]" onClick={() => void sendItemDirectlyToLive(verseToPlaylistItem(v), 0)}>
+                      <Button
+                        size="sm"
+                        variant="live"
+                        className="h-6 px-2 text-[10px]"
+                        onClick={() => {
+                          const { item, startIndex } = versesToPlaylistItem(visibleVerses, v.id);
+                          void sendItemDirectlyToLive(item, startIndex);
+                        }}
+                      >
                         Live
                       </Button>
                       <button
+                        type="button"
                         onClick={async () => {
                           const cmp = await api.compareBibleVerse(v.bookName, v.chapter, v.verse);
                           setCompareVerses(cmp);
                         }}
-                        className="p-1 text-slate-400 hover:text-cyan-300"
+                        className="p-1 text-slate-400 hover:text-cyan-500"
                         title="Bandingkan Terjemahan"
                       >
                         <Columns2 className="h-3.5 w-3.5" />
                       </button>
                       <button
+                        type="button"
                         onClick={async () => {
                           await api.addBibleBookmark({
                             versionId: v.versionId,
@@ -1698,7 +2013,7 @@ export function EasyWorshipConsole() {
                           setBookmarks(await api.getBibleBookmarks());
                           notify('Bookmark disimpan.');
                         }}
-                        className="p-1 text-slate-400 hover:text-violet-300"
+                        className="p-1 text-slate-400 hover:text-violet-500"
                         title="Bookmark Ayat"
                       >
                         <Bookmark className="h-3.5 w-3.5" />
@@ -1706,44 +2021,67 @@ export function EasyWorshipConsole() {
                     </div>
                   </div>
                 ))}
-                {(bibleSearchResults ?? verses).length === 0 && (
+                {bibleLoading && visibleVerses.length === 0 && (
+                  <p className="text-xs text-cyan-600 dark:text-cyan-400 py-6 text-center">
+                    Mengambil pasal {selectedBook} {selectedChapter} dari Alkitab API (TB) &amp; menyimpan ke cache offline...
+                  </p>
+                )}
+                {!bibleLoading && visibleVerses.length === 0 && (
                   <p className="text-xs text-slate-500 py-6 text-center">
-                    Belum ada ayat untuk pasal/pencarian ini pada versi terpilih. Gunakan Impor Alkitab untuk menambahkan teks penuh terjemahan Anda.
+                    Belum ada ayat untuk pasal/pencarian ini. Gunakan pencarian cepat (mis. &quot;Mazmur 23:1-6&quot;) atau Impor Alkitab.
                   </p>
                 )}
               </div>
 
-              <div className="lg:col-span-4 rounded-xl border border-slate-800 bg-[#0B0D14] p-2.5 max-h-[200px] overflow-y-auto space-y-2">
+              <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-2.5 max-h-[195px] overflow-y-auto space-y-2">
                 {compareVerses.length > 0 ? (
                   <>
-                    <p className="text-[11px] font-bold text-cyan-400">Perbandingan Versi</p>
+                    <div className="flex items-center justify-between">
+                      <p className="text-[11px] font-bold text-cyan-700 dark:text-cyan-400">Perbandingan Versi</p>
+                      <button
+                        type="button"
+                        onClick={() => setCompareVerses([])}
+                        className="text-[10px] text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                      >
+                        Tutup
+                      </button>
+                    </div>
                     {compareVerses.map((c) => (
-                      <div key={c.id} className="text-xs border-b border-slate-800 pb-1.5">
-                        <span className="font-semibold text-violet-300">{c.versionCode}: </span>
-                        <span className="text-slate-300">{c.text}</span>
+                      <div key={c.id} className="text-xs border-b border-slate-200 dark:border-slate-800 pb-1.5">
+                        <span className="font-semibold text-violet-700 dark:text-violet-300">{c.versionCode}: </span>
+                        <span className="text-slate-700 dark:text-slate-300">{c.text}</span>
                       </div>
                     ))}
                   </>
                 ) : (
                   <>
-                    <p className="text-[11px] font-bold text-violet-300">Bookmark ({bookmarks.length})</p>
+                    <p className="text-[11px] font-bold text-violet-700 dark:text-violet-300">
+                      Bookmark Ayat ({bookmarks.length})
+                    </p>
                     {bookmarks.slice(0, 6).map((b) => (
-                      <div key={b.id} className="text-xs border-b border-slate-800 pb-1.5 flex items-center justify-between gap-2">
-                        <span className="text-slate-300 truncate">
+                      <div
+                        key={b.id}
+                        className="text-xs border-b border-slate-200 dark:border-slate-800 pb-1.5 flex items-center justify-between gap-2"
+                      >
+                        <span className="text-slate-700 dark:text-slate-300 truncate">
                           {b.bookName} {b.chapter}:{b.verse}
                         </span>
                         <button
+                          type="button"
                           onClick={() => {
                             setSelectedBook(b.bookName);
                             setSelectedChapter(b.chapter);
                             setBibleSearchResults(null);
                           }}
-                          className="text-[10px] text-cyan-400 hover:underline"
+                          className="text-[10px] text-cyan-600 dark:text-cyan-400 hover:underline"
                         >
                           Buka
                         </button>
                       </div>
                     ))}
+                    <p className="text-[10px] text-slate-500 pt-1">
+                      Tips: Klik ayat di kiri untuk memuat satu pasal ke Preview, lalu tekan Panah Kanan / Spasi untuk lanjut ke ayat berikutnya.
+                    </p>
                   </>
                 )}
               </div>
@@ -1751,7 +2089,7 @@ export function EasyWorshipConsole() {
           </div>
         )}
 
-        {/* TAB 3: MEDIA LIBRARY */}
+        {/* TAB 3: MEDIA LIBRARY + INTEGRATED AV DECK */}
         {activeTab === 'media' && (
           <div className="p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1759,9 +2097,12 @@ export function EasyWorshipConsole() {
                 {MEDIA_CATEGORIES.map((cat) => (
                   <button
                     key={cat}
+                    type="button"
                     onClick={() => setMediaCat(cat)}
                     className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap ${
-                      mediaCat === cat ? 'bg-violet-600 text-white' : 'bg-slate-800/60 text-slate-300'
+                      mediaCat === cat
+                        ? 'bg-violet-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300'
                     }`}
                   >
                     {cat}
@@ -1772,28 +2113,79 @@ export function EasyWorshipConsole() {
                 <Input
                   value={mediaQuery}
                   onChange={(e) => setMediaQuery(e.target.value)}
-                  placeholder="Cari media..."
+                  placeholder="Cari latar / video / audio..."
                   className="h-8 w-44 text-xs"
                 />
-                <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-violet-600 text-white text-xs font-medium cursor-pointer hover:bg-violet-500">
-                  <Upload className="h-3.5 w-3.5" /> Impor Media
-                  <input type="file" accept="image/*,video/*,audio/*,.mkv,.flac" onChange={handleMediaUpload} className="hidden" />
+                <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-violet-600 text-white text-xs font-medium cursor-pointer hover:bg-violet-500 whitespace-nowrap">
+                  <Upload className="h-3.5 w-3.5" /> {uploadingMedia ? 'Mengunggah...' : 'Impor Media'}
+                  <input
+                    type="file"
+                    accept="image/*,video/*,audio/*,.mkv,.flac"
+                    onChange={handleMediaUpload}
+                    className="hidden"
+                  />
                 </label>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 max-h-[210px] overflow-y-auto pr-1">
+            {selectedAvMedia && (
+              <div className="rounded-lg border border-cyan-500/35 bg-cyan-50 dark:bg-cyan-950/20 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Film className="h-4 w-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                  <span className="font-semibold text-slate-900 dark:text-white truncate">{selectedAvMedia.title}</span>
+                  <span className="text-[10px] uppercase text-slate-500">{selectedAvMedia.mediaType}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="live"
+                    className="h-7 text-xs"
+                    onClick={() =>
+                      void updateLive({
+                        activeMediaUrl: selectedAvMedia.url,
+                        activeMediaType: selectedAvMedia.mediaType === 'audio' ? 'audio' : 'video',
+                        mediaIsPlaying: true,
+                        mediaVolume: 1,
+                        isBlackScreen: false,
+                        isLogoScreen: false,
+                        isClearScreen: selectedAvMedia.mediaType === 'video',
+                      })
+                    }
+                  >
+                    <Send className="h-3 w-3" /> Putar di Proyektor
+                  </Button>
+                  <Button size="sm" variant="secondary" className="h-7 text-xs" onClick={() => fadeOutLiveAudio()}>
+                    <VolumeX className="h-3 w-3 text-amber-500" /> Fade Audio
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAvMedia(null)}
+                    className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 max-h-[200px] overflow-y-auto pr-1">
               {mediaItems.map((m) => (
-                <div key={m.id} className="rounded-lg border border-slate-800 bg-[#0B0D14] overflow-hidden flex flex-col">
+                <div
+                  key={m.id}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] overflow-hidden flex flex-col"
+                >
                   <div className="aspect-video bg-black relative">
                     {m.mediaType === 'image' ? (
                       <img src={m.url} alt={m.title} className="w-full h-full object-cover" />
                     ) : m.mediaType === 'video' ? (
                       <video src={m.url} muted className="w-full h-full object-cover" />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-cyan-400 text-xs">AUDIO</div>
+                      <div className="w-full h-full flex items-center justify-center text-cyan-400 text-xs font-semibold">
+                        AUDIO TRACK
+                      </div>
                     )}
                     <button
+                      type="button"
                       onClick={async () => {
                         await api.updateMedia(m.id, { isFavorite: !m.isFavorite });
                         await loadMedia();
@@ -1804,41 +2196,42 @@ export function EasyWorshipConsole() {
                     </button>
                   </div>
                   <div className="p-2 space-y-1.5">
-                    <p className="text-[11px] font-medium text-white truncate">{m.title}</p>
-                    <p className="text-[10px] text-slate-500">{formatBytes(m.fileSize)}</p>
+                    <p className="text-[11px] font-medium text-slate-900 dark:text-white truncate">{m.title}</p>
+                    <p className="text-[10px] text-slate-500 tabular-nums">{formatBytes(m.fileSize)}</p>
                     <div className="flex flex-wrap gap-1">
                       {m.mediaType !== 'audio' && (
                         <>
                           <button
+                            type="button"
                             onClick={() => applyBackground(m.url, m.mediaType === 'video' ? 'video' : 'image', 'preview')}
-                            className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-200 hover:border-violet-400"
+                            className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-700 dark:text-slate-200 hover:border-violet-500"
                           >
                             BG Prev
                           </button>
                           <button
+                            type="button"
                             onClick={() => applyBackground(m.url, m.mediaType === 'video' ? 'video' : 'image', 'live')}
-                            className="rounded border border-cyan-600/40 bg-cyan-950/30 px-1.5 py-0.5 text-[10px] text-cyan-300"
+                            className="rounded border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-cyan-700 dark:text-cyan-300"
                           >
                             BG Live
                           </button>
                           <button
+                            type="button"
                             onClick={() => applyBackground(m.url, m.mediaType === 'video' ? 'video' : 'image', 'all')}
-                            className="rounded border border-violet-600/40 bg-violet-950/30 px-1.5 py-0.5 text-[10px] text-violet-300"
-                            title="Terapkan latar ke seluruh item Schedule"
+                            className="rounded border border-violet-500/40 bg-violet-500/10 px-1.5 py-0.5 text-[10px] text-violet-700 dark:text-violet-300"
+                            title="Terapkan latar ke seluruh Schedule & Live"
                           >
-                            BG Semua
+                            Semua
                           </button>
                         </>
                       )}
                       {(m.mediaType === 'video' || m.mediaType === 'audio') && (
                         <button
-                          onClick={() => {
-                            setPlayerQueue((q) => (q.some((x) => x.id === m.id) ? q : [...q, m]));
-                            setActiveTab('player');
-                          }}
-                          className="rounded border border-emerald-600/40 bg-emerald-950/30 px-1.5 py-0.5 text-[10px] text-emerald-300"
+                          type="button"
+                          onClick={() => setSelectedAvMedia(m)}
+                          className="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300"
                         >
-                          Player
+                          Putar
                         </button>
                       )}
                     </div>
@@ -1849,212 +2242,60 @@ export function EasyWorshipConsole() {
           </div>
         )}
 
-        {/* TAB 4: INTEGRATED MEDIA PLAYER */}
-        {activeTab === 'player' && (
-          <div className="p-3 grid grid-cols-1 lg:grid-cols-12 gap-3">
-            <div className="lg:col-span-7 flex flex-col gap-2">
-              <div className="aspect-video max-h-[175px] bg-black rounded-lg border border-slate-800 overflow-hidden flex items-center justify-center">
-                {activeTrack ? (
-                  <video
-                    ref={playerRef}
-                    key={activeTrack.url}
-                    src={activeTrack.url}
-                    loop={playerRepeat}
-                    onLoadedMetadata={(e) => setPlayerDuration(e.currentTarget.duration || 0)}
-                    onTimeUpdate={(e) => setPlayerTime(e.currentTarget.currentTime)}
-                    onEnded={() => setPlayerPlaying(false)}
-                    className={`w-full h-full object-contain ${activeTrack.mediaType === 'audio' ? 'hidden' : ''}`}
-                  />
-                ) : (
-                  <p className="text-xs text-slate-500">Muat file Video (MP4, WebM, MOV, MKV) atau Audio (MP3, WAV, FLAC)</p>
-                )}
-                {activeTrack?.mediaType === 'audio' && (
-                  <p className="text-xs font-semibold text-cyan-300">{activeTrack.title} (Audio)</p>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  className="h-7 px-2.5 text-xs"
-                  onClick={() => {
-                    const el = playerRef.current;
-                    if (!el || !activeTrack) return;
-                    if (el.paused) {
-                      void el.play().catch(() => {});
-                      setPlayerPlaying(true);
-                    } else {
-                      el.pause();
-                      setPlayerPlaying(false);
-                    }
-                  }}
-                >
-                  {playerPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                  {playerPlaying ? 'Jeda' : 'Putar'}
-                </Button>
-                <Button size="sm" variant="secondary" className="h-7 px-2.5 text-xs" onClick={triggerLocalPlayerFadeOut}>
-                  <VolumeX className="h-3.5 w-3.5 text-amber-400" /> Fade Out Audio
-                </Button>
-                <span className="text-[11px] font-mono text-slate-400">
-                  {formatDuration(playerTime)} / {formatDuration(playerDuration)}
-                </span>
-                <div className="w-28">
-                  <Slider
-                    value={[Math.round(playerVolume * 100)]}
-                    min={0}
-                    max={100}
-                    onValueChange={([v]) => {
-                      const val = v / 100;
-                      setPlayerVolume(val);
-                      if (playerRef.current) playerRef.current.volume = val;
-                    }}
-                  />
-                </div>
-                {activeTrack && (
-                  <Button
-                    size="sm"
-                    variant="live"
-                    className="h-7 px-2.5 text-xs ml-auto"
-                    onClick={() =>
-                      void updateLive({
-                        activeMediaUrl: activeTrack.url,
-                        activeMediaType: activeTrack.mediaType === 'audio' ? 'audio' : 'video',
-                        mediaIsPlaying: true,
-                        mediaVolume: playerVolume,
-                        isBlackScreen: false,
-                        isClearScreen: activeTrack.mediaType === 'video',
-                      })
-                    }
-                  >
-                    <Send className="h-3 w-3" /> Kirim ke Proyektor
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0B0D14] p-2.5 flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-white">Antrean Putar ({playerQueue.length})</span>
-                <div className="flex items-center gap-1.5">
+        {/* TAB 4: THEMES & DYNAMIC TYPOGRAPHY */}
+        {activeTab === 'themes' && (
+          <div className="p-3 grid grid-cols-1 md:grid-cols-12 gap-4 text-xs">
+            {/* Presets */}
+            <div className="md:col-span-4 space-y-2">
+              <p className="font-semibold text-slate-900 dark:text-white">Preset Tema EasyWorship</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {THEME_PRESETS.map((preset) => (
                   <button
-                    onClick={() => setPlayerRepeat((r) => !r)}
-                    className={`p-1 rounded ${playerRepeat ? 'bg-violet-600 text-white' : 'text-slate-400'}`}
+                    key={preset.name}
+                    type="button"
+                    onClick={() => handleApplyThemePreset(preset)}
+                    className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] hover:border-violet-500 p-2 transition-colors"
                   >
-                    <Repeat className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    onClick={() => setPlayerShuffle((s) => !s)}
-                    className={`p-1 rounded ${playerShuffle ? 'bg-violet-600 text-white' : 'text-slate-400'}`}
-                  >
-                    <Shuffle className="h-3.5 w-3.5" />
-                  </button>
-                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-violet-600 text-white text-[11px] cursor-pointer">
-                    <Plus className="h-3 w-3" /> File
-                    <input
-                      type="file"
-                      accept="video/*,audio/*,.mkv,.flac"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        const item: MediaItem = {
-                          id: `local-${Date.now()}`,
-                          title: f.name,
-                          category: f.type.startsWith('audio') ? 'Audio' : 'Videos',
-                          mediaType: f.type.startsWith('audio') ? 'audio' : 'video',
-                          filePath: f.name,
-                          url: URL.createObjectURL(f),
-                          mimeType: f.type || 'video/mp4',
-                          fileSize: f.size,
-                          durationSec: 0,
-                          thumbnailUrl: '',
-                          isFavorite: false,
-                          folder: 'Antrean',
-                          metadata: {},
-                          createdAt: new Date().toISOString(),
-                        };
-                        setPlayerQueue((q) => [...q, item]);
-                        setPlayerIdx(playerQueue.length);
-                      }}
-                    />
-                  </label>
-                </div>
-              </div>
-              <div className="max-h-[160px] overflow-y-auto space-y-1">
-                {playerQueue.map((q, i) => (
-                  <button
-                    key={q.id}
-                    onClick={() => setPlayerIdx(i)}
-                    className={`w-full text-left rounded px-2 py-1.5 text-xs flex justify-between ${
-                      playerIdx === i ? 'bg-violet-600/25 border border-violet-500/40 text-white' : 'text-slate-300 hover:bg-slate-800/50'
-                    }`}
-                  >
-                    <span className="truncate">{q.title}</span>
-                    <span className="text-[10px] text-slate-400 uppercase">{q.mediaType}</span>
+                    <p className="font-semibold text-slate-900 dark:text-white text-[11px]">{preset.name}</p>
+                    <p className="text-[10px] text-slate-500 line-clamp-1">{preset.desc}</p>
                   </button>
                 ))}
               </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 5: THEMES & DYNAMIC TYPOGRAPHY */}
-        {activeTab === 'themes' && (
-          <div className="p-3 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-            <div className="space-y-2">
-              <p className="font-semibold text-white">Mode Tampilan Lirik</p>
+              <p className="font-semibold text-slate-900 dark:text-white pt-1">Mode Tampilan Lirik</p>
               <div className="grid grid-cols-2 gap-1.5">
-                {(['single_line', 'double_line', 'paragraph', 'progressive'] as LyricsDisplayMode[]).map((m) => (
+                {(
+                  [
+                    ['single_line', 'Single Line'],
+                    ['double_line', 'Double Line'],
+                    ['paragraph', 'Paragraf'],
+                    ['progressive', 'Bertahap'],
+                  ] as Array<[LyricsDisplayMode, string]>
+                ).map(([m, label]) => (
                   <button
                     key={m}
-                    onClick={() => {
-                      const nextTyp = { ...previewState.typography, displayMode: m };
-                      setPreviewState((p) => ({
-                        ...p,
-                        typography: nextTyp,
-                        item: p.item && p.item.type === 'song' && editorState.rawLyrics
-                          ? { ...p.item, slides: generateSlidesFromLyrics(editorState.rawLyrics, m, nextTyp.longTextPolicy, p.item.backgroundUrl, p.item.backgroundType) }
-                          : p.item,
-                        slideIndex: 0,
-                      }));
-                    }}
+                    type="button"
+                    onClick={() => handleChangeDisplayMode(m)}
                     className={`px-2 py-1.5 rounded-lg border text-left ${
                       previewState.typography.displayMode === m
-                        ? 'border-cyan-400 bg-cyan-950/30 text-cyan-300'
-                        : 'border-slate-800 text-slate-300'
+                        ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-950/35 text-cyan-800 dark:text-cyan-300 font-medium'
+                        : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
                     }`}
                   >
-                    {m.replace('_', ' ')}
-                  </button>
-                ))}
-              </div>
-              <p className="font-semibold text-white pt-1">Transisi Slide</p>
-              <div className="grid grid-cols-4 gap-1">
-                {(['none', 'fade', 'slide', 'zoom'] as SlideTransition[]).map((tr) => (
-                  <button
-                    key={tr}
-                    onClick={() => {
-                      setPreviewState((p) => ({ ...p, typography: { ...p.typography, transition: tr } }));
-                      void updateLive({ typography: { ...liveState.typography, transition: tr } });
-                    }}
-                    className={`px-2 py-1 rounded border uppercase text-[10px] ${
-                      liveState.typography.transition === tr ? 'border-violet-400 bg-violet-950/40 text-violet-200' : 'border-slate-800 text-slate-400'
-                    }`}
-                  >
-                    {tr}
+                    {label}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="space-y-2.5">
+            {/* Sliders */}
+            <div className="md:col-span-4 space-y-2.5">
               <div>
-                <label className="text-slate-400 block mb-1">
+                <label className="text-slate-600 dark:text-slate-400 block mb-1 tabular-nums">
                   Ukuran Huruf Maksimum: {previewState.typography.maxFontSize}px
                 </label>
                 <Slider
                   value={[previewState.typography.maxFontSize]}
-                  min={56}
+                  min={52}
                   max={140}
                   onValueChange={([v]) =>
                     setPreviewState((p) => ({ ...p, typography: { ...p.typography, maxFontSize: v } }))
@@ -2062,7 +2303,7 @@ export function EasyWorshipConsole() {
                 />
               </div>
               <div>
-                <label className="text-slate-400 block mb-1">
+                <label className="text-slate-600 dark:text-slate-400 block mb-1 tabular-nums">
                   Safe Area Padding: {previewState.typography.safeAreaPaddingPct}%
                 </label>
                 <Slider
@@ -2075,7 +2316,7 @@ export function EasyWorshipConsole() {
                 />
               </div>
               <div>
-                <label className="text-slate-400 block mb-1">
+                <label className="text-slate-600 dark:text-slate-400 block mb-1 tabular-nums">
                   Gelap Overlay Latar: {Math.round(previewState.typography.backgroundOverlayOpacity * 100)}%
                 </label>
                 <Slider
@@ -2090,11 +2331,51 @@ export function EasyWorshipConsole() {
                   }
                 />
               </div>
+              <div>
+                <label className="text-slate-600 dark:text-slate-400 block mb-1">Jenis Huruf &amp; Perataan</label>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={previewState.typography.fontFamily}
+                    onChange={(e) =>
+                      setPreviewState((p) => ({ ...p, typography: { ...p.typography, fontFamily: e.target.value } }))
+                    }
+                    className="flex-1 h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0D14] px-2 text-xs"
+                  >
+                    <option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
+                    <option value="DM Sans">DM Sans</option>
+                    <option value="Georgia">Georgia (Serif Klasik)</option>
+                    <option value="Arial">Arial (Standar Proyektor)</option>
+                  </select>
+                  {(
+                    [
+                      ['left', AlignLeft],
+                      ['center', AlignCenter],
+                      ['right', AlignRight],
+                    ] as const
+                  ).map(([al, Icon]) => (
+                    <button
+                      key={al}
+                      type="button"
+                      onClick={() =>
+                        setPreviewState((p) => ({ ...p, typography: { ...p.typography, textAlign: al } }))
+                      }
+                      className={`h-8 w-8 rounded-lg border flex items-center justify-center ${
+                        previewState.typography.textAlign === al
+                          ? 'border-violet-500 bg-violet-500/15 text-violet-600 dark:text-violet-300'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-500'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
-            <div className="space-y-2.5">
+            {/* Effects & Transition */}
+            <div className="md:col-span-4 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-slate-300">Bayangan Teks (Shadow)</span>
+                <span className="text-slate-700 dark:text-slate-300">Bayangan Teks (Shadow)</span>
                 <Switch
                   checked={previewState.typography.textShadow}
                   onCheckedChange={(v) =>
@@ -2103,7 +2384,7 @@ export function EasyWorshipConsole() {
                 />
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-slate-300">Garis Luar (Outline)</span>
+                <span className="text-slate-700 dark:text-slate-300">Garis Luar (Outline)</span>
                 <Switch
                   checked={previewState.typography.textOutline}
                   onCheckedChange={(v) =>
@@ -2111,11 +2392,36 @@ export function EasyWorshipConsole() {
                   }
                 />
               </div>
+              <div>
+                <p className="font-semibold text-slate-900 dark:text-white mb-1">Transisi Slide</p>
+                <div className="grid grid-cols-4 gap-1">
+                  {(['none', 'fade', 'slide', 'zoom'] as SlideTransition[]).map((tr) => (
+                    <button
+                      key={tr}
+                      type="button"
+                      onClick={() => {
+                        setPreviewState((p) => ({ ...p, typography: { ...p.typography, transition: tr } }));
+                        void updateLive({ typography: { ...liveState.typography, transition: tr } });
+                      }}
+                      className={`px-2 py-1 rounded border uppercase text-[10px] ${
+                        liveState.typography.transition === tr
+                          ? 'border-violet-500 bg-violet-500/15 text-violet-700 dark:text-violet-200 font-semibold'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-500'
+                      }`}
+                    >
+                      {tr}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <Button
                 size="sm"
                 variant="live"
                 className="w-full"
-                onClick={() => void updateLive({ typography: previewState.typography })}
+                onClick={() => {
+                  void updateLive({ typography: previewState.typography });
+                  notify('Tema & tipografi diterapkan ke Live Proyektor.');
+                }}
               >
                 <Sliders className="h-3.5 w-3.5" /> Terapkan Gaya ke Live Proyektor
               </Button>
@@ -2123,132 +2429,308 @@ export function EasyWorshipConsole() {
           </div>
         )}
 
-        {/* TAB 6: GOOGLE AI STUDIO */}
+        {/* TAB 5: FREE GOOGLE AI DOCK (gemini-4-hydrogen) */}
         {activeTab === 'ai' && (
-          <div className="p-3 grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
-            <div className="lg:col-span-6 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-semibold text-white flex items-center gap-1.5">
-                  <Wand2 className="h-3.5 w-3.5 text-cyan-400" /> Google Workflow AI (.WEBP Gambar &amp; .WEBM Video)
-                </p>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={aiImgModel}
-                    onChange={(e) =>
-                      setAiImgModel(e.target.value as 'gemini-3.1-flash-lite-image' | 'gemini-nano-banana-2.1')
-                    }
-                    className="h-7 rounded-md border border-slate-700 bg-[#0E111A] px-2 text-[11px] text-slate-200"
+          <div className="p-3 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    ['sermon', 'Slide Khotbah AI', FileText],
+                    ['backdrop', 'Latar 16:9 Gratis', ImageIcon],
+                    ['announcement', 'Warta & Alert AI', Megaphone],
+                  ] as const
+                ).map(([k, label, Icon]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setAiTool(k)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+                      aiTool === k
+                        ? 'bg-violet-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
                   >
-                    <option value="gemini-3.1-flash-lite-image">3.1 Flash Image</option>
-                    <option value="gemini-nano-banana-2.1">Nano Banana 2.1</option>
-                  </select>
-                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={aiEnhancePrompt}
-                      onChange={(e) => setAiEnhancePrompt(e.target.checked)}
-                      className="accent-violet-500"
-                    />
-                    Workflow Prompt
-                  </label>
-                </div>
+                    <Icon className="h-3.5 w-3.5" /> {label}
+                  </button>
+                ))}
               </div>
-              <Textarea
-                value={aiPrompt}
-                onChange={(e) => setAiPrompt(e.target.value)}
-                rows={2}
-                className="text-xs"
-              />
-              <div className="flex flex-wrap gap-1.5">
-                <Button size="sm" disabled={aiBusy} onClick={() => void handleAiGenerateBackground()}>
-                  <Sparkles className="h-3.5 w-3.5" /> {aiBusy ? 'Memproses...' : 'Buat Gambar (.WEBP)'}
-                </Button>
-                <Button size="sm" variant="live" disabled={aiBusy} onClick={() => void handleAiGenerateVideo()}>
-                  <Video className="h-3.5 w-3.5" /> {aiLastInteractionId ? 'Animasikan (.WEBM)' : 'Buat Video (.WEBM)'}
-                </Button>
-                <Button size="sm" variant="secondary" disabled={aiBusy} onClick={() => void handleAiDesign()}>
-                  AI Ide Desain
-                </Button>
-                <Button size="sm" variant="outline" disabled={aiBusy} onClick={() => void handleAiWorshipPlan()}>
-                  AI Asisten Ibadah
-                </Button>
-              </div>
-              <Input
-                value={aiDesignTopic}
-                onChange={(e) => setAiDesignTopic(e.target.value)}
-                placeholder="Tema khotbah / ibadah untuk AI Asisten..."
-                className="h-8 text-xs"
-              />
+              <span className="text-[11px] text-slate-500">
+                Didukung Google AI Gratis (Gemini 4 Hydrogen) · Otomatis terhubung ke Schedule &amp; Proyektor
+              </span>
             </div>
 
-            <div className="lg:col-span-6 rounded-xl border border-slate-800 bg-[#0B0D14] p-3 max-h-[210px] overflow-y-auto space-y-2">
-              {aiLastVidUrl && (
-                <div className="space-y-1">
-                  <p className="text-[11px] font-semibold text-cyan-300">Hasil Video Motion (.WEBM):</p>
-                  <video src={aiLastVidUrl} controls loop muted className="w-full max-h-28 rounded bg-black object-cover" />
+            {aiTool === 'sermon' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                <div className="lg:col-span-6 space-y-2">
+                  <Input
+                    value={sermonTitle}
+                    onChange={(e) => setSermonTitle(e.target.value)}
+                    placeholder="Judul Khotbah"
+                    className="h-8 text-xs"
+                  />
+                  <Textarea
+                    rows={3}
+                    value={sermonNotes}
+                    onChange={(e) => setSermonNotes(e.target.value)}
+                    placeholder="Tempel catatan khotbah pendeta di sini..."
+                    className="text-xs"
+                  />
+                  <Button size="sm" variant="live" disabled={aiBusy} onClick={() => void handleGenerateSermonSlides()}>
+                    <Sparkles className="h-3.5 w-3.5" /> {aiBusy ? 'Menyusun Slide...' : 'Ubah Jadi Slide Khotbah'}
+                  </Button>
                 </div>
-              )}
-              {aiLastImgUrl && (
-                <div className="flex items-center gap-2.5 rounded-lg border border-slate-800 bg-black/40 p-2">
-                  <img src={aiLastImgUrl} alt="AI WebP" className="w-24 aspect-video rounded object-cover" />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="text-[11px] font-semibold text-emerald-400">Output .WEBP Siap (Interactions API)</p>
-                    {aiWorkflowSteps.map((st) => (
-                      <p key={st.id} className="text-[10px] text-slate-400 truncate">
-                        • {st.name}: {st.detail}
-                      </p>
-                    ))}
+                <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-2.5 max-h-[165px] overflow-y-auto space-y-2">
+                  {sermonResult ? (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold text-slate-900 dark:text-white truncate">
+                          {sermonResult.title} ({sermonResult.slides.length} slide)
+                        </p>
+                        <div className="flex gap-1 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-[10px]"
+                            onClick={() =>
+                              sendPlaylistItemToPreview(
+                                {
+                                  id: `sermon-${Date.now()}`,
+                                  type: 'sermon',
+                                  title: sermonResult.title,
+                                  subtitle: 'Khotbah',
+                                  slides: sermonResult.slides,
+                                  backgroundUrl: '/src/assets/images/bg_worship_abstract_waves_1795844117461.jpg',
+                                  backgroundType: 'image',
+                                },
+                                0
+                              )
+                            }
+                          >
+                            Preview
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="live"
+                            className="h-6 px-2 text-[10px]"
+                            onClick={() =>
+                              void addToPlaylist({
+                                id: `sermon-${Date.now()}`,
+                                type: 'sermon',
+                                title: sermonResult.title,
+                                subtitle: 'Khotbah',
+                                slides: sermonResult.slides,
+                                backgroundUrl: '/src/assets/images/bg_worship_abstract_waves_1795844117461.jpg',
+                                backgroundType: 'image',
+                              })
+                            }
+                          >
+                            + Schedule
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {sermonResult.slides.map((sl, i) => (
+                          <div key={sl.id} className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] p-1.5">
+                            <p className="text-[10px] font-semibold text-cyan-600 dark:text-cyan-400">
+                              {i + 1}. {sl.label}
+                            </p>
+                            <p className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-2">{sl.text}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-slate-500">
+                      Tempel ringkasan khotbah pendeta di kiri. Google AI akan memecahnya menjadi slide proyektor yang rapi dan mengecek ayat Alkitab lokal secara otomatis.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {aiTool === 'backdrop' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                <div className="lg:col-span-6 space-y-2">
+                  <Textarea
+                    rows={2}
+                    value={backdropPrompt}
+                    onChange={(e) => setBackdropPrompt(e.target.value)}
+                    placeholder="Deskripsikan suasana latar ibadah 16:9..."
+                    className="text-xs"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={backdropMood}
+                      onChange={(e) =>
+                        setBackdropMood(e.target.value as 'worship' | 'praise' | 'scripture' | 'sermon' | 'communion')
+                      }
+                      className="h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0D14] px-2 text-xs"
+                    >
+                      <option value="worship">Suasana Penyembahan (Teduh)</option>
+                      <option value="praise">Suasana Pujian (Hangat)</option>
+                      <option value="scripture">Pembacaan Alkitab (Biru Dalam)</option>
+                      <option value="sermon">Khotbah (Minimalis Bersih)</option>
+                      <option value="communion">Perjamuan Kudus (Khidmat)</option>
+                    </select>
+                    <Button size="sm" variant="live" disabled={aiBusy} onClick={() => void handleGenerateFreeBackdrop()}>
+                      <Wand2 className="h-3.5 w-3.5" /> {aiBusy ? 'Mendesain...' : 'Desain Latar 16:9 Gratis'}
+                    </Button>
                   </div>
                 </div>
-              )}
-              {aiDesignResult && (
-                <div className="space-y-1">
-                  <p className="font-bold text-cyan-300">{aiDesignResult.themeTitle}</p>
-                  <p className="text-slate-300">Font: {aiDesignResult.recommendedFont} · Palet: {aiDesignResult.paletteHex?.join(', ')}</p>
-                  <p className="text-slate-400">{aiDesignResult.announcementDraft}</p>
+                <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-2.5 flex items-center gap-3">
+                  {backdropResult ? (
+                    <>
+                      <img
+                        src={backdropResult.url}
+                        alt={backdropResult.title}
+                        className="w-40 aspect-video rounded-lg object-cover border border-slate-700 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <p className="font-semibold text-slate-900 dark:text-white truncate">{backdropResult.title}</p>
+                        <p className="text-[11px] text-slate-500">
+                          Tersimpan di Media Library · Zona gelap aman untuk lirik
+                        </p>
+                        <div className="flex flex-wrap gap-1">
+                          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => applyBackground(backdropResult.url, 'image', 'preview')}>
+                            BG Preview
+                          </Button>
+                          <Button size="sm" variant="live" className="h-6 px-2 text-[10px]" onClick={() => applyBackground(backdropResult.url, 'image', 'live')}>
+                            BG Live
+                          </Button>
+                          <Button size="sm" variant="secondary" className="h-6 px-2 text-[10px]" onClick={() => applyBackground(backdropResult.url, 'image', 'all')}>
+                            BG Semua
+                          </Button>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-slate-500">
+                      Google AI merancang latar belakang vektor HD 1920×1080 gratis tanpa kuota gambar berbayar, langsung tersimpan ke Media Library.
+                    </p>
+                  )}
                 </div>
-              )}
-              {aiWorshipResult && (
-                <div className="space-y-1.5">
-                  <p className="font-bold text-violet-300">{aiWorshipResult.generativePlan.serviceTitle}</p>
-                  <p className="text-[11px] text-emerald-400">
-                    Ayat Terverifikasi SQLite ({aiWorshipResult.verifiedDatabaseVerses.length}):{' '}
-                    {aiWorshipResult.verifiedDatabaseVerses.map((v) => `${v.book_name} ${v.chapter}:${v.verse}`).join(', ') || 'Gunakan tab Alkitab'}
-                  </p>
-                  <p className="text-[11px] text-slate-300">
-                    Lagu Lokal ({aiWorshipResult.verifiedLocalSongs.length}):{' '}
-                    {aiWorshipResult.verifiedLocalSongs.map((s) => s.title).join(', ')}
-                  </p>
+              </div>
+            )}
+
+            {aiTool === 'announcement' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                <div className="lg:col-span-6 space-y-2">
+                  <Textarea
+                    rows={3}
+                    value={annRawText}
+                    onChange={(e) => setAnnRawText(e.target.value)}
+                    placeholder="Tempel teks warta jemaat dari WhatsApp sekretariat..."
+                    className="text-xs"
+                  />
+                  <Button size="sm" variant="live" disabled={aiBusy} onClick={() => void handleGenerateAnnouncementSlides()}>
+                    <Megaphone className="h-3.5 w-3.5" /> {aiBusy ? 'Memformat Warta...' : 'Buat Slide Warta & Live Alert'}
+                  </Button>
                 </div>
-              )}
-              {!aiLastImgUrl && !aiLastVidUrl && !aiDesignResult && !aiWorshipResult && (
-                <p className="text-slate-500">
-                  Google AI Workflow (Interactions API) menghasilkan gambar .WEBP dan motion video .WEBM otomatis ke Media Library. Seluruh kutipan ayat diverifikasi langsung terhadap database SQLite lokal.
-                </p>
-              )}
-            </div>
+                <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-2.5 max-h-[165px] overflow-y-auto space-y-2">
+                  {annResult ? (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-semibold text-slate-900 dark:text-white">
+                          {annResult.title} ({annResult.slides.length} slide)
+                        </p>
+                        <div className="flex gap-1">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-6 px-2 text-[10px]"
+                            onClick={() =>
+                              void addToPlaylist({
+                                id: `ann-${Date.now()}`,
+                                type: 'announcement',
+                                title: annResult.title,
+                                slides: annResult.slides,
+                                backgroundUrl: '/src/assets/images/bg_worship_golden_sky_1795844115592.jpg',
+                                backgroundType: 'image',
+                              })
+                            }
+                          >
+                            + Schedule
+                          </Button>
+                          {annResult.shortAlert && (
+                            <Button
+                              size="sm"
+                              variant="live"
+                              className="h-6 px-2 text-[10px]"
+                              onClick={() => {
+                                void updateLive({ alertMessage: annResult.shortAlert, alertVisible: true });
+                                notify('Live Alert dari warta ditampilkan di proyektor!');
+                              }}
+                            >
+                              Tayangkan Alert
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      {annResult.shortAlert && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 rounded px-2 py-1">
+                          Alert singkat: {annResult.shortAlert}
+                        </p>
+                      )}
+                      {annResult.slides.map((sl, i) => (
+                        <p key={sl.id} className="text-[11px] text-slate-700 dark:text-slate-300">
+                          <strong>{i + 1}.</strong> {sl.text}
+                        </p>
+                      ))}
+                    </>
+                  ) : (
+                    <p className="text-slate-500">
+                      Tempel pesan WhatsApp warta jemaat. Google AI akan merapikannya menjadi slide pengumuman + baris Live Alert pendek.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {/* TAB 7: STAGE & REMOTE LAN */}
+        {/* TAB 6: STAGE & REMOTE LAN */}
         {activeTab === 'stage_remote' && (
           <div className="p-3 grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
-            <div className="lg:col-span-6 rounded-xl border border-slate-800 bg-[#0B0D14] p-3 space-y-2.5">
+            <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-white">Stage Display Controls</span>
-                <span className="font-mono text-lg text-cyan-400">
+                <span className="font-bold text-slate-900 dark:text-white">Kontrol Stage Display (WL &amp; Pemusik)</span>
+                <span className="font-mono tabular-nums text-lg text-cyan-600 dark:text-cyan-400">
                   {String(Math.floor(stageState.countdownSeconds / 60)).padStart(2, '0')}:
                   {String(stageState.countdownSeconds % 60).padStart(2, '0')}
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                <Button size="sm" variant="secondary" className="h-7 text-xs" onClick={() => void updateStage({ countdownRunning: !stageState.countdownRunning })}>
-                  {stageState.countdownRunning ? 'Pause' : 'Start'}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-7 text-xs"
+                  onClick={() => void updateStage({ countdownRunning: !stageState.countdownRunning })}
+                >
+                  {stageState.countdownRunning ? 'Pause' : 'Start Countdown'}
                 </Button>
-                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void updateStage({ countdownSeconds: 300, countdownRunning: false })}>
-                  Reset 05:00
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() => void updateStage({ countdownSeconds: 300, countdownRunning: false })}
+                >
+                  05:00
                 </Button>
-                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void updateStage({ serviceTimerRunning: !stageState.serviceTimerRunning })}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() => void updateStage({ countdownSeconds: 600, countdownRunning: false })}
+                >
+                  10:00
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() => void updateStage({ serviceTimerRunning: !stageState.serviceTimerRunning })}
+                >
                   {stageState.serviceTimerRunning ? 'Stop Timer Ibadah' : 'Start Timer Ibadah'}
                 </Button>
               </div>
@@ -2256,41 +2738,64 @@ export function EasyWorshipConsole() {
                 <Input
                   value={stageMsgDraft}
                   onChange={(e) => setStageMsgDraft(e.target.value)}
-                  placeholder="Pesan panggung ke WL / Pemusik..."
+                  placeholder="Kirim pesan panggung ke WL / Pemusik..."
                   className="h-8 text-xs"
                 />
                 <Button size="sm" className="h-8 text-xs" onClick={() => void updateStage({ stageMessage: stageMsgDraft })}>
                   Kirim
                 </Button>
+                {stageState.stageMessage && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-8 text-xs"
+                    onClick={() => {
+                      setStageMsgDraft('');
+                      void updateStage({ stageMessage: '' });
+                    }}
+                  >
+                    Hapus
+                  </Button>
+                )}
               </div>
             </div>
 
-            <div className="lg:col-span-6 rounded-xl border border-slate-800 bg-[#0B0D14] p-3 flex items-center gap-4">
-              <div className="bg-white p-2 rounded-lg shrink-0">
-                <QRCodeSVG value={primaryLanUrl} size={96} />
+            <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3 flex items-center gap-4">
+              <div className="bg-white p-2 rounded-lg border border-slate-200 shrink-0">
+                <QRCodeSVG value={primaryLanUrl} size={92} />
               </div>
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-white flex items-center gap-1">
-                    <Smartphone className="h-3.5 w-3.5 text-cyan-400" /> LAN Remote Pairing
+                  <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                    <Smartphone className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" /> LAN Remote HP
                   </span>
                   <button
+                    type="button"
                     onClick={async () => {
                       const res = await api.regeneratePairingCode();
                       setRemoteInfo((p) => ({ ...p, pairingCode: res.pairingCode }));
+                      notify('Kode pairing baru dibuat.');
                     }}
-                    className="text-cyan-400 hover:underline inline-flex items-center gap-1 text-[11px]"
+                    className="text-cyan-600 dark:text-cyan-400 hover:underline inline-flex items-center gap-1 text-[11px]"
                   >
                     <RefreshCw className="h-3 w-3" /> Reset Kode
                   </button>
                 </div>
-                <p className="font-mono text-xl font-bold tracking-widest text-violet-300">
+                <p className="font-mono text-xl font-bold tracking-widest text-violet-700 dark:text-violet-300 tabular-nums">
                   {remoteInfo.pairingCode}
                 </p>
-                <p className="text-[10px] text-slate-400 truncate">{primaryLanUrl}</p>
-                <p className="text-[10px] text-slate-500">
-                  Perangkat terhubung: {remoteDevices.length}
-                </p>
+                <p className="text-[10px] text-slate-500 truncate">{primaryLanUrl}</p>
+                <div className="flex items-center justify-between text-[10px] text-slate-500">
+                  <span>Perangkat terhubung: {remoteDevices.length}</span>
+                  <a
+                    href="/?view=remote"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center gap-0.5"
+                  >
+                    Buka Remote <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                </div>
               </div>
             </div>
           </div>
@@ -2308,7 +2813,7 @@ export function EasyWorshipConsole() {
             <select
               value={quickItemForm.type}
               onChange={(e) => setQuickItemForm((p) => ({ ...p, type: e.target.value as 'announcement' | 'sermon' | 'countdown' }))}
-              className="w-full h-9 rounded-lg border border-slate-700 bg-[#0E111A] px-3 text-sm text-white"
+              className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0E111A] px-3 text-sm text-slate-900 dark:text-white"
             >
               <option value="announcement">Pengumuman / Warta Jemaat</option>
               <option value="sermon">Poin Khotbah</option>
@@ -2333,6 +2838,7 @@ export function EasyWorshipConsole() {
                     id: `pl-custom-${Date.now()}`,
                     type: quickItemForm.type,
                     title: quickItemForm.title,
+                    rawLyrics: quickItemForm.content,
                     slides: generateSlidesFromLyrics(quickItemForm.content, previewState.typography.displayMode),
                     backgroundUrl: '/src/assets/images/bg_worship_abstract_waves_1795844117461.jpg',
                     backgroundType: 'image',
@@ -2351,7 +2857,7 @@ export function EasyWorshipConsole() {
       <Dialog open={aiLiturgyOpen} onOpenChange={setAiLiturgyOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>AI Penyusun Liturgi Ibadah Otomatis</DialogTitle>
+            <DialogTitle>AI Penyusun Liturgi Ibadah (Gratis)</DialogTitle>
           </DialogHeader>
           <form onSubmit={(e) => void handleBuildAiLiturgy(e)} className="space-y-3 mt-2">
             <Input
@@ -2364,8 +2870,8 @@ export function EasyWorshipConsole() {
               onChange={(e) => setAiLiturgyTopic(e.target.value)}
               placeholder="Tema Ibadah (mis. Pengharapan di Tengah Badai)"
             />
-            <p className="text-xs text-slate-400">
-              AI akan memilih lagu dari koleksi lokal dan ayat terverifikasi SQLite untuk menyusun 10 bagian ibadah langsung ke Schedule.
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Google AI gratis akan memilih lagu dari koleksi lokal dan ayat terverifikasi SQLite untuk menyusun urutan ibadah langsung ke Schedule.
             </p>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setAiLiturgyOpen(false)}>Batal</Button>
@@ -2405,11 +2911,28 @@ export function EasyWorshipConsole() {
               <Input value={songForm.category} onChange={(e) => setSongForm((p) => ({ ...p, category: e.target.value }))} placeholder="Kategori" />
               <Input value={songForm.theme} onChange={(e) => setSongForm((p) => ({ ...p, theme: e.target.value }))} placeholder="Tema" />
             </div>
-            <div className="flex justify-between items-center">
-              <span className="text-xs text-slate-400">Gunakan [Bait 1], [Chorus], [Bridge]</span>
-              <Button type="button" size="sm" variant="secondary" disabled={aiSongBusy} onClick={() => void handleAiFormatLyrics('modal')}>
-                <Sparkles className="h-3.5 w-3.5 text-violet-400" /> AI Rapikan &amp; Pecah Slide
-              </Button>
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              <span className="text-xs text-slate-500">Gunakan [Bait 1], [Chorus], [Bridge]</span>
+              <div className="flex gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={aiSongBusy}
+                  onClick={() => void handleAiLyricsTransform('modal', 'format')}
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-violet-500" /> AI Rapikan &amp; Hapus Chord
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={aiSongBusy}
+                  onClick={() => void handleAiLyricsTransform('modal', 'translate')}
+                >
+                  <Languages className="h-3.5 w-3.5 text-cyan-500" /> AI Bilingual ID/EN
+                </Button>
+              </div>
             </div>
             <Textarea
               rows={8}
@@ -2425,53 +2948,11 @@ export function EasyWorshipConsole() {
         </DialogContent>
       </Dialog>
 
-      {/* Voice Offline Models Modal */}
-      <Dialog open={voiceModalOpen} onOpenChange={setVoiceModalOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Pengelola Model Suara Offline</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-2.5 mt-2">
-            {voiceModels.map((vm) => (
-              <div key={vm.id} className="rounded-lg border border-slate-800 p-3 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-bold text-white">{vm.name}</p>
-                  <p className="text-[11px] text-slate-400">{vm.description} ({vm.sizeMb} MB)</p>
-                </div>
-                {vm.status === 'installed' ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={async () => {
-                      await api.uninstallVoiceModel(vm.id);
-                      setVoiceModels(await api.getVoiceModels());
-                    }}
-                  >
-                    Terpasang
-                  </Button>
-                ) : (
-                  <Button
-                    size="sm"
-                    onClick={async () => {
-                      await api.installVoiceModel(vm.id);
-                      setVoiceModels(await api.getVoiceModels());
-                      notify(`${vm.name} siap dipakai offline.`);
-                    }}
-                  >
-                    Pasang
-                  </Button>
-                )}
-              </div>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
-
       {/* Bible Import Wizard Modal */}
       <Dialog open={bibleImportOpen} onOpenChange={setBibleImportOpen}>
         <DialogContent className="max-w-xl">
           <DialogHeader>
-            <DialogTitle>Bible Import Wizard (USFM / OSIS / Zefania / JSON / CSV / TXT)</DialogTitle>
+            <DialogTitle>Impor Alkitab (USFM / OSIS / Zefania / JSON / CSV / TXT)</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 mt-2 text-xs">
             <input
@@ -2483,58 +2964,66 @@ export function EasyWorshipConsole() {
                 setImportFilename(f.name);
                 const r = new FileReader();
                 r.onload = async () => {
-                  const content = String(r.result || '');
-                  setImportContent(content);
-                  const rep = await api.validateBibleImport(f.name, content);
+                  const text = String(r.result || '');
+                  setImportContent(text);
+                  const rep = await api.validateBibleImport(f.name, text);
                   setImportReport(rep);
+                  const baseName = f.name.replace(/\.[^.]+$/, '');
+                  const suggestedCode =
+                    baseName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8) || 'CUSTOM';
+                  setImportMeta({
+                    code: suggestedCode,
+                    name: baseName || 'Alkitab Impor',
+                    language: 'Indonesia',
+                    copyright: '',
+                    sourceInfo: f.name,
+                  });
                 };
                 r.readAsText(f);
               }}
             />
-            <Textarea
-              rows={4}
-              value={importContent}
-              onChange={(e) => setImportContent(e.target.value)}
-              placeholder='Contoh TXT: Yohanes 3:16 | Karena begitu besar kasih Allah akan dunia ini.'
-            />
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={async () => {
-                if (!importContent.trim()) return;
-                const rep = await api.validateBibleImport(importFilename || 'manual.txt', importContent);
-                setImportReport(rep);
-              }}
-            >
-              Validasi Format
-            </Button>
-
             {importReport && (
-              <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/20 p-2.5 space-y-2">
-                <p>
-                  Format: <b>{importReport.detectedFormat.toUpperCase()}</b> · {importReport.totalBooks} Kitab ·{' '}
-                  {importReport.totalVerses} Ayat · Duplikat dilewati: {importReport.duplicateCount}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3 space-y-2">
+                <p className="font-semibold text-cyan-700 dark:text-cyan-400">
+                  Format: {importReport.detectedFormat.toUpperCase()} · {importReport.totalVerses} ayat terdeteksi
                 </p>
-                <div className="grid grid-cols-3 gap-2">
-                  <Input placeholder="Kode (TB-FULL)" value={importMeta.code} onChange={(e) => setImportMeta((p) => ({ ...p, code: e.target.value }))} />
-                  <Input placeholder="Nama Terjemahan" value={importMeta.name} onChange={(e) => setImportMeta((p) => ({ ...p, name: e.target.value }))} />
-                  <Input placeholder="Bahasa" value={importMeta.language} onChange={(e) => setImportMeta((p) => ({ ...p, language: e.target.value }))} />
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    value={importMeta.code}
+                    onChange={(e) => setImportMeta((p) => ({ ...p, code: e.target.value }))}
+                    placeholder="Kode Versi (mis. TB2)"
+                    className="h-8 text-xs"
+                  />
+                  <Input
+                    value={importMeta.name}
+                    onChange={(e) => setImportMeta((p) => ({ ...p, name: e.target.value }))}
+                    placeholder="Nama Terjemahan"
+                    className="h-8 text-xs"
+                  />
                 </div>
-                <Button
-                  size="sm"
-                  onClick={async () => {
-                    const res = await api.commitBibleImport({
-                      filename: importFilename || 'manual.txt',
-                      content: importContent,
-                      ...importMeta,
-                    });
-                    notify(`Berhasil mengimpor ${res.importedVerses} ayat!`);
-                    setBibleImportOpen(false);
-                    setVersions(await api.getBibleVersions());
-                  }}
-                >
-                  Simpan Versi Baru (Non-Destruktif)
-                </Button>
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setBibleImportOpen(false)}>Batal</Button>
+                  <Button
+                    size="sm"
+                    variant="live"
+                    onClick={async () => {
+                      await api.commitBibleImport({
+                        filename: importFilename,
+                        content: importContent,
+                        code: importMeta.code || 'CUSTOM',
+                        name: importMeta.name || 'Alkitab Impor',
+                        language: importMeta.language,
+                        copyright: importMeta.copyright,
+                        sourceInfo: importMeta.sourceInfo,
+                      });
+                      setVersions(await api.getBibleVersions());
+                      setBibleImportOpen(false);
+                      notify('Terjemahan Alkitab berhasil diimpor.');
+                    }}
+                  >
+                    Simpan Terjemahan
+                  </Button>
+                </div>
               </div>
             )}
           </div>
