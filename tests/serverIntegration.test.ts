@@ -261,4 +261,32 @@ describe('GENDEV WORSHIPME Server & SQLite Integration', () => {
     const del = await api(`/api/media/${upload.json.id}`, { method: 'DELETE' });
     expect(del.status).toBe(200);
   });
+
+  it('provides lyrics auto-formatting, grounded Bible assist, and liturgy builder endpoints', async () => {
+    const fmt = await api('/api/ai/lyrics-assist', {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: 'format',
+        rawLyrics: 'Tuhan baik bagiku\nKasihMu kekal selamanya\n\nKu memujiMu selalu',
+      }),
+    });
+    expect(fmt.status).toBe(200);
+    expect(fmt.json.formattedLyrics).toContain('[');
+
+    const bible = await api('/api/ai/bible-assist', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'gembala yang tenang', versionId: 'tb-id' }),
+    });
+    expect(bible.status).toBe(200);
+    expect(Array.isArray(bible.json.verses)).toBe(true);
+    expect(bible.json.verses.length).toBeGreaterThanOrEqual(1);
+
+    const lit = await api('/api/ai/liturgy-build', {
+      method: 'POST',
+      body: JSON.stringify({ theme: 'Kasih Setia Tuhan', serviceTitle: 'Ibadah Uji AI' }),
+    });
+    expect(lit.status).toBe(200);
+    expect(Array.isArray(lit.json.items)).toBe(true);
+    expect(lit.json.items.length).toBeGreaterThanOrEqual(6);
+  });
 });

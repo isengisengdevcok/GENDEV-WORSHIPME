@@ -252,6 +252,29 @@ export const api = {
         note?: string;
       };
     }>('/api/ai/worship-assistant', { method: 'POST', body: JSON.stringify({ prompt }) }),
+  runAiLyricsAssist: (payload: { mode: 'format' | 'semantic_search'; rawLyrics?: string; query?: string }) =>
+    request<{
+      offlineFallback: boolean;
+      suggestedTitle?: string;
+      suggestedTheme?: string;
+      suggestedCategory?: string;
+      suggestedNotes?: string;
+      formattedLyrics?: string;
+      matches?: Array<{ songId: string; title: string; reason: string }>;
+    }>('/api/ai/lyrics-assist', { method: 'POST', body: JSON.stringify(payload) }),
+  runAiBibleAssist: (query: string, versionId = 'tb-id') =>
+    request<{
+      offlineFallback: boolean;
+      pastoralSummary: string;
+      verses: BibleVerse[];
+    }>('/api/ai/bible-assist', { method: 'POST', body: JSON.stringify({ query, versionId }) }),
+  buildAiLiturgy: (theme: string, serviceTitle = 'Ibadah Raya Minggu') =>
+    request<{
+      offlineFallback: boolean;
+      serviceTitle: string;
+      theme: string;
+      items: WorshipService['items'];
+    }>('/api/ai/liturgy-build', { method: 'POST', body: JSON.stringify({ theme, serviceTitle }) }),
 
   // Settings & Backup
   getSettings: () => request<AppSettings>('/api/settings'),

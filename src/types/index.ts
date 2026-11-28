@@ -1,4 +1,5 @@
 export type AppPage =
+  | 'easyworship'
   | 'dashboard'
   | 'presentation'
   | 'lyrics'

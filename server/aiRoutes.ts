@@ -546,5 +546,348 @@ ${dbSongContext || '(Koleksi lagu lokal tersedia di Lyrics Library.)'}`,
     }
   });
 
+  // AI Lyrics Auto-Formatter & Semantic Library Search
+  router.post('/lyrics-assist', async (req, res) => {
+    const { mode = 'format', rawLyrics = '', query = '' } = req.body ?? {};
+    const ai = getGeminiClient();
+
+    if (mode === 'semantic_search') {
+      const q = String(query || '').trim();
+      if (!q) {
+        res.status(400).json({ error: 'Kata kunci atau tema pencarian wajib diisi.' });
+        return;
+      }
+      const allSongs = db
+        .prepare('SELECT id, title, artist, category, theme, raw_lyrics, slides_json, notes FROM songs')
+        .all() as Array<Record<string, unknown>>;
+
+      const offlineMatches = allSongs
+        .filter((s) => {
+          const hay = `${s.title} ${s.theme} ${s.category} ${s.raw_lyrics}`.toLowerCase();
+          return q
+            .toLowerCase()
+            .split(/\s+/)
+            .filter((t) => t.length >= 3)
+            .some((t) => hay.includes(t));
+        })
+        .slice(0, 6);
+
+      if (!ai) {
+        res.json({
+          offlineFallback: true,
+          matches: (offlineMatches.length > 0 ? offlineMatches : allSongs.slice(0, 4)).map((s) => ({
+            songId: String(s.id),
+            title: String(s.title),
+            reason: `Cocok secara offline dengan tema/kata kunci "${q}"`,
+          })),
+        });
+        return;
+      }
+
+      try {
+        const catalog = allSongs
+          .map((s) => `ID=${s.id} | Judul="${s.title}" | Tema="${s.theme}" | Potongan="${String(s.raw_lyrics).slice(0, 140).replace(/\n/g, ' ')}"`)
+          .join('\n');
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Anda adalah pustakawan lagu ibadah gereja. Pilih maksimal 5 lagu yang PALING cocok dari daftar katalog SQLite di bawah untuk tema: "${q}".
+JANGAN mengarang lagu di luar katalog. Gunakan songId persis seperti di katalog.
+
+KATALOG LAGU:
+${catalog}`,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                matches: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      songId: { type: Type.STRING },
+                      title: { type: Type.STRING },
+                      reason: { type: Type.STRING },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
+        const parsed = JSON.parse((response.text ?? '{"matches":[]}').trim());
+        res.json({ offlineFallback: false, matches: parsed.matches ?? [] });
+        return;
+      } catch {
+        res.json({
+          offlineFallback: true,
+          matches: (offlineMatches.length > 0 ? offlineMatches : allSongs.slice(0, 4)).map((s) => ({
+            songId: String(s.id),
+            title: String(s.title),
+            reason: `Fallback pencarian lokal untuk "${q}"`,
+          })),
+        });
+        return;
+      }
+    }
+
+    // Mode: 'format' (auto-structure raw lyrics into clean [Bait 1], [Chorus], [Bridge] sections)
+    const raw = String(rawLyrics || '').trim();
+    if (!raw) {
+      res.status(400).json({ error: 'Teks lirik mentah wajib diisi.' });
+      return;
+    }
+
+    const offlineFormat = () => {
+      const blocks = raw
+        .replace(/\r\n/g, '\n')
+        .split(/\n{2,}/)
+        .map((b) => b.trim())
+        .filter(Boolean);
+      const formatted = blocks
+        .map((blk, i) => {
+          if (/^\[.+\]/.test(blk)) return blk;
+          const label = i === 1 && blocks.length >= 2 ? '[Chorus]' : `[Bait ${i === 0 ? 1 : i}]`;
+          return `${label}\n${blk}`;
+        })
+        .join('\n\n');
+      return {
+        suggestedTitle: blocks[0]?.split('\n')[0]?.slice(0, 42) || 'Lagu Ibadah Baru',
+        suggestedTheme: 'Pujian & Penyembahan',
+        suggestedCategory: 'Pujian & Penyembahan',
+        suggestedNotes: 'Struktur dirapikan otomatis untuk mode Single Line.',
+        formattedLyrics: formatted,
+      };
+    };
+
+    if (!ai) {
+      res.json({ offlineFallback: true, ...offlineFormat() });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Rapikan lirik lagu rohani berikut agar siap diproyeksikan di layar gereja (Single Line / EasyWorship style).
+Aturan:
+- Pisahkan seksi menggunakan tag [Bait 1], [Bait 2], [Chorus], [Pre-Chorus], atau [Bridge].
+- Setiap baris maksimal ~7-9 kata agar nyaman dibaca jemaat dalam ukuran huruf besar.
+- Jangan ubah makna lirik.
+
+Lirik mentah:
+${raw}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              suggestedTitle: { type: Type.STRING },
+              suggestedTheme: { type: Type.STRING },
+              suggestedCategory: { type: Type.STRING },
+              suggestedNotes: { type: Type.STRING },
+              formattedLyrics: { type: Type.STRING },
+            },
+          },
+        },
+      });
+      const parsed = JSON.parse((response.text ?? '{}').trim());
+      res.json({ offlineFallback: false, ...parsed });
+    } catch {
+      res.json({ offlineFallback: true, ...offlineFormat() });
+    }
+  });
+
+  // AI Grounded Semantic Bible Finder (strictly selects from verified SQLite bible_verses)
+  router.post('/bible-assist', async (req, res) => {
+    const { query = '', versionId = 'tb-id' } = req.body ?? {};
+    const q = String(query || '').trim();
+    if (!q) {
+      res.status(400).json({ error: 'Topik atau pertanyaan pencarian Alkitab wajib diisi.' });
+      return;
+    }
+
+    const candidates = db
+      .prepare(
+        `SELECT bv.id, bv.version_id, ver.code as version_code, bv.testament, bv.book_number, bv.book_name, bv.chapter, bv.verse, bv.text
+         FROM bible_verses bv
+         JOIN bible_versions ver ON bv.version_id = ver.id
+         WHERE bv.version_id = ?
+         LIMIT 120`
+      )
+      .all(String(versionId)) as Array<Record<string, unknown>>;
+
+    const keywords = q
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3);
+
+    const scoredOffline = candidates
+      .map((c) => {
+        const txt = `${c.book_name} ${c.text}`.toLowerCase();
+        const score = keywords.reduce((acc, kw) => (txt.includes(kw) ? acc + 1 : acc), 0);
+        return { row: c, score };
+      })
+      .sort((a, b) => b.score - a.score)
+      .filter((x) => x.score > 0)
+      .slice(0, 6)
+      .map((x) => x.row);
+
+    const formatVerse = (r: Record<string, unknown>) => ({
+      id: r.id,
+      versionId: r.version_id,
+      versionCode: r.version_code,
+      testament: r.testament,
+      bookNumber: r.book_number,
+      bookName: r.book_name,
+      chapter: r.chapter,
+      verse: r.verse,
+      text: r.text,
+    });
+
+    const ai = getGeminiClient();
+    if (!ai || candidates.length === 0) {
+      const list = scoredOffline.length > 0 ? scoredOffline : candidates.slice(0, 4);
+      res.json({
+        offlineFallback: true,
+        pastoralSummary:
+          scoredOffline.length > 0
+            ? `Ditemukan ${scoredOffline.length} ayat terverifikasi dari database lokal untuk "${q}".`
+            : `Menampilkan ayat pilihan dari database lokal (pencarian kata kunci offline untuk "${q}").`,
+        verses: list.map(formatVerse),
+      });
+      return;
+    }
+
+    try {
+      const catalog = candidates
+        .map((c) => `ID=${c.id} | ${c.book_name} ${c.chapter}:${c.verse} -> "${String(c.text)}"`)
+        .join('\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Anda adalah asisten studi Alkitab gereja. Pilih maksimal 5 ID ayat yang PALING relevan dari daftar AYAT TERVERIFIKASI DI DATABASE berikut untuk topik/pertanyaan: "${q}".
+ATURAN KERAS: JANGAN PERNAH mengarang ayat baru! Hanya pilih verseIds yang ada dalam daftar di bawah.
+
+AYAT TERVERIFIKASI:
+${catalog}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              pastoralSummary: { type: Type.STRING },
+              verseIds: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+            },
+          },
+        },
+      });
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        pastoralSummary?: string;
+        verseIds?: number[];
+      };
+      const idSet = new Set(parsed.verseIds ?? []);
+      const selected = candidates.filter((c) => idSet.has(Number(c.id)));
+      const finalRows = selected.length > 0 ? selected : scoredOffline.slice(0, 5);
+      res.json({
+        offlineFallback: false,
+        pastoralSummary: parsed.pastoralSummary || `Ayat terverifikasi untuk "${q}".`,
+        verses: finalRows.map(formatVerse),
+      });
+    } catch {
+      res.json({
+        offlineFallback: true,
+        pastoralSummary: `Pencarian offline untuk "${q}".`,
+        verses: (scoredOffline.length > 0 ? scoredOffline : candidates.slice(0, 4)).map(formatVerse),
+      });
+    }
+  });
+
+  // AI Smart Liturgy Builder: generates ready-to-use 10-part Worship Service from real DB assets
+  router.post('/liturgy-build', async (req, res) => {
+    const { theme = 'Pengharapan dan Kasih Tuhan', serviceTitle = 'Ibadah Raya Minggu' } = req.body ?? {};
+    const songs = db.prepare('SELECT id, title, artist, theme FROM songs LIMIT 20').all() as Array<{
+      id: string;
+      title: string;
+      artist: string;
+      theme: string;
+    }>;
+    const verses = db
+      .prepare("SELECT book_name, chapter, verse, text FROM bible_verses WHERE version_id = 'tb-id' LIMIT 30")
+      .all() as Array<{ book_name: string; chapter: number; verse: number; text: string }>;
+
+    const fallbackItems: Array<Record<string, unknown>> = [
+      { id: `ai-1`, orderType: 'countdown', title: 'Countdown Ibadah Dimulai', durationMin: 5, contentText: `${serviceTitle} akan segera dimulai.` },
+      { id: `ai-2`, orderType: 'opening', title: 'Saat Teduh & Panggilan Beribadah', durationMin: 3, bibleRef: verses[0] ? `${verses[0].book_name} ${verses[0].chapter}:${verses[0].verse}` : 'Mazmur 23:1', contentText: verses[0]?.text || 'TUHAN adalah gembalaku.' },
+      { id: `ai-3`, orderType: 'praise', title: songs[1]?.title || songs[0]?.title || 'Pujian Pembuka', durationMin: 6, songId: songs[1]?.id || songs[0]?.id },
+      { id: `ai-4`, orderType: 'worship', title: songs[0]?.title || 'Penyembahan Inti', durationMin: 8, songId: songs[0]?.id },
+      { id: `ai-5`, orderType: 'prayer', title: 'Doa Syafaat Jemaat', durationMin: 5, contentText: `Doa syafaat untuk tema: ${theme}` },
+      { id: `ai-6`, orderType: 'bible', title: `Pembacaan Firman: ${verses[2] ? `${verses[2].book_name} ${verses[2].chapter}:${verses[2].verse}` : 'Yohanes 3:16'}`, durationMin: 4, bibleRef: verses[2] ? `${verses[2].book_name} ${verses[2].chapter}:${verses[2].verse}` : 'Yohanes 3:16', contentText: verses[2]?.text || '' },
+      { id: `ai-7`, orderType: 'sermon', title: `Khotbah: ${theme}`, durationMin: 35, contentText: `1. Pengantar Tema ${theme}\n2. Makna Firman Tuhan\n3. Penerapan dalam Hidup Jemaat` },
+      { id: `ai-8`, orderType: 'offering', title: songs[2]?.title || 'Persembahan Syukur', durationMin: 5, songId: songs[2]?.id || songs[0]?.id },
+      { id: `ai-9`, orderType: 'announcement', title: 'Warta Jemaat', durationMin: 4, contentText: 'Informasi kegiatan doa dan persekutuan minggu ini.' },
+      { id: `ai-10`, orderType: 'closing', title: songs[3]?.title || 'Lagu Penutup & Berkat', durationMin: 4, songId: songs[3]?.id || songs[0]?.id },
+    ];
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.json({ offlineFallback: true, serviceTitle, theme, items: fallbackItems });
+      return;
+    }
+
+    try {
+      const songList = songs.map((s) => `${s.id}: ${s.title} (${s.theme})`).join('\n');
+      const verseList = verses.slice(0, 15).map((v) => `${v.book_name} ${v.chapter}:${v.verse} - ${v.text}`).join('\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Susun urutan liturgi ibadah lengkap (6-10 bagian) untuk "${serviceTitle}" bertema "${theme}".
+Gunakan songId HANYA dari daftar lagu berikut dan bibleRef HANYA dari daftar ayat berikut:
+LAGU:
+${songList}
+
+AYAT:
+${verseList}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              items: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    orderType: { type: Type.STRING },
+                    title: { type: Type.STRING },
+                    durationMin: { type: Type.NUMBER },
+                    songId: { type: Type.STRING },
+                    bibleRef: { type: Type.STRING },
+                    contentText: { type: Type.STRING },
+                    notes: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as { items?: Array<Record<string, unknown>> };
+      const items = (parsed.items && parsed.items.length > 0 ? parsed.items : fallbackItems).map((it, idx) => ({
+        id: `ai-srv-${idx + 1}`,
+        orderType: String(it.orderType || 'worship'),
+        title: String(it.title || `Bagian ${idx + 1}`),
+        durationMin: Number(it.durationMin || 5),
+        songId: it.songId ? String(it.songId) : undefined,
+        bibleRef: it.bibleRef ? String(it.bibleRef) : undefined,
+        contentText: it.contentText ? String(it.contentText) : undefined,
+        notes: it.notes ? String(it.notes) : undefined,
+      }));
+      res.json({ offlineFallback: false, serviceTitle, theme, items });
+    } catch {
+      res.json({ offlineFallback: true, serviceTitle, theme, items: fallbackItems });
+    }
+  });
+
   return router;
 }

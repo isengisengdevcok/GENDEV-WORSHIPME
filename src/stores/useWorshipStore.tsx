@@ -131,12 +131,13 @@ interface WorshipContextValue {
   wsConnected: boolean;
   toastMessage: string | null;
   notify: (msg: string) => void;
+  fadeOutLiveAudio: (durationSec?: number) => void;
 }
 
 const WorshipContext = createContext<WorshipContextValue | null>(null);
 
 export function WorshipProvider({ children }: { children: React.ReactNode }) {
-  const [activePage, setActivePage] = useState<AppPage>('dashboard');
+  const [activePage, setActivePage] = useState<AppPage>('easyworship');
   const [editorState, setEditorState] = useState<EditorState>(INITIAL_EDITOR);
   const [previewState, setPreviewState] = useState<PreviewState>({
     item: {
@@ -420,6 +421,30 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     [notify]
   );
 
+  const fadeOutLiveAudio = useCallback(
+    (durationSec = settings.media.fadeDurationSec || 3) => {
+      const startVol = liveState.mediaVolume ?? 1;
+      if (startVol <= 0.01) {
+        void updateLive({ mediaVolume: 0 });
+        return;
+      }
+      const steps = 12;
+      const intervalMs = Math.max(80, Math.round((durationSec * 1000) / steps));
+      let currentStep = 0;
+      notify(`Fade Out Audio proyektor (${durationSec} detik)...`);
+      const timer = window.setInterval(() => {
+        currentStep += 1;
+        const ratio = 1 - currentStep / steps;
+        const nextVol = Math.max(0, Number((startVol * ratio * ratio).toFixed(2)));
+        void updateLive({ mediaVolume: nextVol });
+        if (currentStep >= steps) {
+          window.clearInterval(timer);
+        }
+      }, intervalMs);
+    },
+    [liveState.mediaVolume, notify, settings.media.fadeDurationSec, updateLive]
+  );
+
   // Global Keyboard Shortcuts when operator is not typing inside an input/textarea
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -434,7 +459,10 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const key = e.key;
-      if (key === settings.shortcuts.nextSlide) {
+      if (key === 'F5') {
+        e.preventDefault();
+        void takePreviewToLive();
+      } else if (key === settings.shortcuts.nextSlide || key === ' ') {
         e.preventDefault();
         void nextLiveSlide();
       } else if (key === settings.shortcuts.prevSlide) {
@@ -449,11 +477,24 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
       } else if (key.toLowerCase() === settings.shortcuts.toggleLock.toLowerCase()) {
         e.preventDefault();
         void updateLive({ isLiveLocked: !liveState.isLiveLocked });
+      } else if (key.toLowerCase() === 'e') {
+        e.preventDefault();
+        void updateLive({ isEmergencyScreen: !liveState.isEmergencyScreen });
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [liveState.isBlackScreen, liveState.isClearScreen, liveState.isLiveLocked, nextLiveSlide, prevLiveSlide, settings.shortcuts, updateLive]);
+  }, [
+    liveState.isBlackScreen,
+    liveState.isClearScreen,
+    liveState.isEmergencyScreen,
+    liveState.isLiveLocked,
+    nextLiveSlide,
+    prevLiveSlide,
+    settings.shortcuts,
+    takePreviewToLive,
+    updateLive,
+  ]);
 
   return (
     <WorshipContext.Provider
@@ -483,6 +524,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
         wsConnected,
         toastMessage,
         notify,
+        fadeOutLiveAudio,
       }}
     >
       {children}

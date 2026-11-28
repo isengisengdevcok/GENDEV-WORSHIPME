@@ -15,6 +15,8 @@ interface SlideCanvasProps {
   className?: string;
   activeMediaUrl?: string | null;
   activeMediaType?: 'video' | 'audio' | 'image' | null;
+  mediaIsPlaying?: boolean;
+  mediaVolume?: number;
 }
 
 export function SlideCanvas({
@@ -30,13 +32,34 @@ export function SlideCanvas({
   className = '',
   activeMediaUrl,
   activeMediaType,
+  mediaIsPlaying = true,
+  mediaVolume = 1,
 }: SlideCanvasProps) {
+  const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const bgUrl = activeMediaUrl && activeMediaType !== 'audio'
     ? activeMediaUrl
     : slide?.backgroundUrl || fallbackBackgroundUrl || '/src/assets/images/bg_worship_light_rays_1795844114752.jpg';
   const bgType = activeMediaUrl && activeMediaType === 'video'
     ? 'video'
     : slide?.backgroundType || fallbackBackgroundType;
+  const isRoutedVideo = Boolean(activeMediaUrl && activeMediaType === 'video');
+
+  React.useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || bgType !== 'video') return;
+    if (isRoutedVideo) {
+      vid.volume = Math.min(1, Math.max(0, mediaVolume));
+      vid.muted = mediaVolume <= 0.01;
+      if (mediaIsPlaying) {
+        void vid.play().catch(() => {});
+      } else {
+        vid.pause();
+      }
+    } else {
+      vid.muted = true;
+      void vid.play().catch(() => {});
+    }
+  }, [bgType, bgUrl, isRoutedVideo, mediaIsPlaying, mediaVolume]);
 
   const displayText = useMemo(() => {
     if (!slide) return '';
@@ -90,11 +113,12 @@ export function SlideCanvas({
       {/* Background layer */}
       {bgType === 'video' && bgUrl ? (
         <video
+          ref={videoRef}
           key={bgUrl}
           src={bgUrl}
           autoPlay
-          loop
-          muted
+          loop={!isRoutedVideo}
+          muted={!isRoutedVideo}
           playsInline
           className="absolute inset-0 w-full h-full object-cover"
         />

@@ -1,6 +1,7 @@
 import React from 'react';
 import { WorshipProvider, useWorshipStore } from '@/src/stores/useWorshipStore';
 import { OperatorLayout } from '@/src/layouts/OperatorLayout';
+import { EasyWorshipConsole } from '@/src/pages/EasyWorshipConsole';
 import { DashboardPage } from '@/src/pages/DashboardPage';
 import { LivePresentationPage } from '@/src/pages/LivePresentationPage';
 import { LyricsLibraryPage } from '@/src/pages/LyricsLibraryPage';
@@ -21,6 +22,8 @@ function MainRouter() {
   const { activePage } = useWorshipStore();
 
   switch (activePage) {
+    case 'easyworship':
+      return <EasyWorshipConsole />;
     case 'dashboard':
       return <DashboardPage />;
     case 'presentation':
@@ -46,7 +49,7 @@ function MainRouter() {
     case 'help':
       return <HelpAboutPage />;
     default:
-      return <DashboardPage />;
+      return <EasyWorshipConsole />;
   }
 }
 

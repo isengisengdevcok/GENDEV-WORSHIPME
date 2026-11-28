@@ -9,9 +9,10 @@ Laporan status implementasi, pengujian, dan kesiapan rilis **GENDEV WORSHIPME v1
 | :--- | :--- | :--- | :--- |
 | TypeScript Typecheck | `npm run lint` (`tsc --noEmit`) | **PASSED** | 0 error TypeScript |
 | Production Frontend Build | `npm run build` (`vite build`) | **PASSED** | Bundle `dist/` + `src/assets` terkompilasi |
-| Automated Test Suite | `npm test` (`vitest run`) | **PASSED** | 3 file test, **16/16 test lulus** (`dynamicLyrics.test.ts`: 5, `bibleEngine.test.ts`: 4, `serverIntegration.test.ts`: 7) |
-| Live Runtime Server | `http://127.0.0.1:3000` | **TESTED & RUNNING** | `/api/health` (`200 OK`, `songCount: 4`, `verseCount: 41`, `mediaCount: 4`, `serviceCount: 2`), `/`, `/?view=projector`, `/?view=stage`, `/?view=remote` semuanya `200 OK` |
-| Desktop Windows Installer (`.exe`/`.msi`) | `cargo tauri build --target x86_64-pc-windows-msvc` | **IMPLEMENTED — Pending GitHub Actions Windows Runner** | Kode `src-tauri/` + ikon + `.github/workflows/release-windows.yml` lengkap; compiler `rustc`/`cargo` tidak terpasang di container Linux ini sehingga kompilasi `.exe` berjalan di Windows runner / GitHub Actions |
+| Automated Test Suite | `npm test` (`vitest run`) | **PASSED** | 3 file test, **17/17 test lulus** (`dynamicLyrics.test.ts`: 5, `bibleEngine.test.ts`: 4, `serverIntegration.test.ts`: 8) |
+| Live Runtime Server | `http://127.0.0.1:3000` | **TESTED & RUNNING** | `/api/health` (`200 OK`), `/`, `/?view=projector`, `/?view=stage`, `/?view=remote` semuanya `200 OK`; Konsol utama EasyWorship + Google AI routes aktif |
+| Workflow CI/CD & Lockfile | `.github/workflows/release-windows.yml`, `package-lock.json` | **FIXED & VERIFIED** | Konflik peer `esbuild`/`vite` diperbaiki, `package-lock.json` dibuat (`npm install --package-lock-only`), `tauri-action` aman untuk push/PR + tag release |
+| Desktop Windows Installer (`.exe`/`.msi`) | `cargo tauri build --target x86_64-pc-windows-msvc` | **IMPLEMENTED — Pending GitHub Actions Windows Runner** | Kode `src-tauri/` + ikon + capabilities v2 + `@tauri-apps/cli` lengkap; kompilasi `.exe` berjalan di Windows runner / GitHub Actions |
 
 ---
 

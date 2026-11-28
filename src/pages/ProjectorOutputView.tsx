@@ -10,6 +10,7 @@ import { useWorshipStore } from '@/src/stores/useWorshipStore';
 export function ProjectorOutputView() {
   const { liveState } = useWorshipStore();
   const containerRef = useRef<HTMLDivElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [scale, setScale] = useState(1);
 
   useEffect(() => {
@@ -20,6 +21,18 @@ export function ProjectorOutputView() {
     window.addEventListener('resize', updateScale);
     return () => window.removeEventListener('resize', updateScale);
   }, []);
+
+  // Sync audio-only background tracks routed to projector
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el || liveState.activeMediaType !== 'audio' || !liveState.activeMediaUrl) return;
+    el.volume = Math.min(1, Math.max(0, liveState.mediaVolume));
+    if (liveState.mediaIsPlaying) {
+      void el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  }, [liveState.activeMediaType, liveState.activeMediaUrl, liveState.mediaIsPlaying, liveState.mediaVolume]);
 
   const currentSlide = liveState.item?.slides?.[liveState.slideIndex] ?? null;
 
@@ -37,6 +50,9 @@ export function ProjectorOutputView() {
       onDoubleClick={handleToggleFullscreen}
       className="w-screen h-screen bg-black overflow-hidden cursor-none"
     >
+      {liveState.activeMediaType === 'audio' && liveState.activeMediaUrl && (
+        <audio ref={audioRef} src={liveState.activeMediaUrl} loop />
+      )}
       <SlideCanvas
         slide={currentSlide}
         fallbackBackgroundUrl={liveState.item?.backgroundUrl}
@@ -48,6 +64,8 @@ export function ProjectorOutputView() {
         emergencyMessage={liveState.emergencyMessage}
         activeMediaUrl={liveState.activeMediaUrl}
         activeMediaType={liveState.activeMediaType}
+        mediaIsPlaying={liveState.mediaIsPlaying}
+        mediaVolume={liveState.mediaVolume}
         scale={scale}
       />
     </div>
