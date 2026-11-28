@@ -1,0 +1,731 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import type { AppSettings } from '../src/types/index.js';
+import { DEFAULT_TYPOGRAPHY, generateSlidesFromLyrics } from '../src/utils/dynamicLyrics.js';
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  general: {
+    churchName: 'Gereja Kristen Modern',
+    autoSaveIntervalSec: 15,
+    crashRecoveryEnabled: true,
+    installationProfile: 'standard',
+    lowSpecMode: false,
+  },
+  appearance: {
+    theme: 'dark',
+    accentColor: 'violet',
+    language: 'id',
+    compactSidebar: false,
+  },
+  display: {
+    projectorMonitorId: 'display-2',
+    stageMonitorId: 'display-3',
+    projectorResolution: '1920x1080',
+    fullscreenOnLaunch: false,
+  },
+  typography: DEFAULT_TYPOGRAPHY,
+  bible: {
+    defaultVersionId: 'tb-id',
+    showVerseNumbers: true,
+    showVersionOnProjector: true,
+    versesPerSlide: 1,
+  },
+  voice: {
+    activeModelId: 'vosk-model-small-id',
+    microphoneDeviceId: 'default',
+    speechLanguage: 'id-ID',
+    autoLoadModelOnStartup: false,
+    offlineOnlyMode: true,
+  },
+  media: {
+    fadeDurationSec: 3,
+    autoFadeNearEndSec: 4,
+    hardwareAcceleration: true,
+    thumbnailCaching: true,
+  },
+  storage: {
+    mediaLibraryLocation: 'data/media',
+    importFolder: 'data/imports',
+    cacheLocation: 'data/cache',
+    aiOutputLocation: 'data/ai-outputs',
+    backupLocation: 'data/backups',
+  },
+  network: {
+    remoteServerEnabled: true,
+    remotePort: 3000,
+    bindLocalOnly: true,
+    requirePairingCode: true,
+  },
+  shortcuts: {
+    nextSlide: 'ArrowRight',
+    prevSlide: 'ArrowLeft',
+    takeLive: 'Enter',
+    blackScreen: 'b',
+    clearScreen: 'c',
+    toggleLock: 'l',
+  },
+  updates: {
+    channel: 'stable',
+    autoCheckUpdates: false,
+    currentVersion: '1.0.0',
+  },
+};
+
+export function createWorshipDatabase(dbPath?: string): DatabaseSync {
+  const resolvedPath = dbPath || process.env.WORSHIPME_DB_PATH || path.resolve(process.cwd(), 'data/worshipme.db');
+  if (resolvedPath !== ':memory:') {
+    fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+  }
+
+  const db = new DatabaseSync(resolvedPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+
+  runMigrations(db);
+  seedInitialData(db);
+  return db;
+}
+
+function runMigrations(db: DatabaseSync) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `);
+
+  const applied = new Set<number>(
+    (db.prepare('SELECT version FROM schema_migrations').all() as Array<{ version: number }>).map(
+      (r) => r.version
+    )
+  );
+
+  if (!applied.has(1)) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS bible_versions (
+        id TEXT PRIMARY KEY,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        language TEXT NOT NULL,
+        copyright TEXT NOT NULL DEFAULT '',
+        source_info TEXT NOT NULL DEFAULT '',
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS bible_verses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version_id TEXT NOT NULL,
+        testament TEXT NOT NULL,
+        book_number INTEGER NOT NULL,
+        book_name TEXT NOT NULL,
+        chapter INTEGER NOT NULL,
+        verse INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        FOREIGN KEY (version_id) REFERENCES bible_versions(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_bible_verses_lookup
+        ON bible_verses(version_id, book_number, chapter, verse);
+      CREATE INDEX IF NOT EXISTS idx_bible_verses_bookname
+        ON bible_verses(version_id, book_name, chapter, verse);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS bible_verses_fts USING fts5(
+        book_name,
+        text,
+        content='bible_verses',
+        content_rowid='id'
+      );
+
+      CREATE TRIGGER IF NOT EXISTS bible_verses_ai AFTER INSERT ON bible_verses BEGIN
+        INSERT INTO bible_verses_fts(rowid, book_name, text) VALUES (new.id, new.book_name, new.text);
+      END;
+      CREATE TRIGGER IF NOT EXISTS bible_verses_ad AFTER DELETE ON bible_verses BEGIN
+        INSERT INTO bible_verses_fts(bible_verses_fts, rowid, book_name, text) VALUES ('delete', old.id, old.book_name, old.text);
+      END;
+
+      CREATE TABLE IF NOT EXISTS bible_bookmarks (
+        id TEXT PRIMARY KEY,
+        version_id TEXT NOT NULL,
+        book_name TEXT NOT NULL,
+        chapter INTEGER NOT NULL,
+        verse INTEGER NOT NULL,
+        highlight_color TEXT NOT NULL DEFAULT '#7c3aed',
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS bible_history (
+        id TEXT PRIMARY KEY,
+        version_id TEXT NOT NULL,
+        book_name TEXT NOT NULL,
+        chapter INTEGER NOT NULL,
+        verse INTEGER NOT NULL,
+        viewed_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS songs (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        artist TEXT NOT NULL DEFAULT '',
+        author TEXT NOT NULL DEFAULT '',
+        year INTEGER,
+        language TEXT NOT NULL DEFAULT 'Indonesia',
+        category TEXT NOT NULL DEFAULT 'Pujian & Penyembahan',
+        theme TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        raw_lyrics TEXT NOT NULL,
+        slides_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS songs_fts USING fts5(
+        title,
+        artist,
+        theme,
+        raw_lyrics,
+        content='songs',
+        content_rowid='rowid'
+      );
+
+      CREATE TRIGGER IF NOT EXISTS songs_ai AFTER INSERT ON songs BEGIN
+        INSERT INTO songs_fts(rowid, title, artist, theme, raw_lyrics)
+        VALUES (new.rowid, new.title, new.artist, new.theme, new.raw_lyrics);
+      END;
+      CREATE TRIGGER IF NOT EXISTS songs_au AFTER UPDATE ON songs BEGIN
+        INSERT INTO songs_fts(songs_fts, rowid, title, artist, theme, raw_lyrics)
+        VALUES ('delete', old.rowid, old.title, old.artist, old.theme, old.raw_lyrics);
+        INSERT INTO songs_fts(rowid, title, artist, theme, raw_lyrics)
+        VALUES (new.rowid, new.title, new.artist, new.theme, new.raw_lyrics);
+      END;
+      CREATE TRIGGER IF NOT EXISTS songs_ad AFTER DELETE ON songs BEGIN
+        INSERT INTO songs_fts(songs_fts, rowid, title, artist, theme, raw_lyrics)
+        VALUES ('delete', old.rowid, old.title, old.artist, old.theme, old.raw_lyrics);
+      END;
+
+      CREATE TABLE IF NOT EXISTS media_items (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        url TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        file_size INTEGER NOT NULL DEFAULT 0,
+        duration_sec REAL NOT NULL DEFAULT 0,
+        thumbnail_url TEXT NOT NULL DEFAULT '',
+        is_favorite INTEGER NOT NULL DEFAULT 0,
+        folder TEXT NOT NULL DEFAULT 'Utama',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS worship_services (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        service_date TEXT NOT NULL,
+        theme TEXT NOT NULL DEFAULT '',
+        is_template INTEGER NOT NULL DEFAULT 0,
+        notes TEXT NOT NULL DEFAULT '',
+        items_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS presentation_state (
+        id TEXT PRIMARY KEY,
+        live_json TEXT NOT NULL,
+        stage_json TEXT NOT NULL,
+        playlist_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS ai_providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        provider_type TEXT NOT NULL,
+        endpoint TEXT NOT NULL,
+        model TEXT NOT NULL,
+        parameters_json TEXT NOT NULL DEFAULT '{}',
+        is_default INTEGER NOT NULL DEFAULT 0,
+        requires_internet INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS voice_models (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        language TEXT NOT NULL,
+        size_mb INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        local_path TEXT NOT NULL DEFAULT '',
+        installed_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS remote_devices (
+        id TEXT PRIMARY KEY,
+        device_name TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        is_authorized INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+    `);
+
+    db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+      1,
+      'initial_worshipme_schema',
+      new Date().toISOString()
+    );
+  }
+}
+
+function seedInitialData(db: DatabaseSync) {
+  const now = new Date().toISOString();
+
+  // 1. Settings
+  const existingSettings = db.prepare('SELECT key FROM app_settings WHERE key = ?').get('app_config');
+  if (!existingSettings) {
+    db.prepare('INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)').run(
+      'app_config',
+      JSON.stringify(DEFAULT_SETTINGS),
+      now
+    );
+  }
+
+  // 2. Bible Versions (TB Starter Corpus + KJV Starter Corpus)
+  const versionCount = (db.prepare('SELECT COUNT(*) as c FROM bible_versions').get() as { c: number }).c;
+  if (versionCount === 0) {
+    db.prepare(
+      `INSERT INTO bible_versions (id, code, name, language, copyright, source_info, is_default, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'tb-id',
+      'TB',
+      'Alkitab Terjemahan Baru (Starter Corpus — Siap Impor Lengkap)',
+      'Indonesia',
+      'Teks lengkap TB memerlukan impor file berlisensi resmi melalui Bible Import Wizard.',
+      'Koleksi Ayat Utama Ibadah & Struktur 66 Kitab Siap Pakai',
+      1,
+      now
+    );
+
+    db.prepare(
+      `INSERT INTO bible_versions (id, code, name, language, copyright, source_info, is_default, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'kjv-en',
+      'KJV',
+      'King James Version (Starter Public Domain)',
+      'English',
+      'Public Domain',
+      'Built-in English Comparative Corpus',
+      0,
+      now
+    );
+
+    const starterVerses: Array<[string, 'OT' | 'NT', number, string, number, number, string]> = [
+      ['tb-id', 'OT', 1, 'Kejadian', 1, 1, 'Pada mulanya Allah menciptakan langit dan bumi.'],
+      ['tb-id', 'OT', 1, 'Kejadian', 1, 3, 'Berfirmanlah Allah: "Jadilah terang." Lalu terang itu jadi.'],
+      ['tb-id', 'OT', 19, 'Mazmur', 23, 1, 'TUHAN adalah gembalaku, takkan kekurangan aku.'],
+      ['tb-id', 'OT', 19, 'Mazmur', 23, 2, 'Ia membaringkan aku di padang yang berumput hijau, Ia membimbing aku ke air yang tenang;'],
+      ['tb-id', 'OT', 19, 'Mazmur', 23, 3, 'Ia menyegarkan jiwaku. Ia menuntun aku di jalan yang benar oleh karena nama-Nya.'],
+      ['tb-id', 'OT', 19, 'Mazmur', 23, 4, 'Sekalipun aku berjalan dalam lembah kekelaman, aku tidak takut bahaya, sebab Engkau besertaku; gada-Mu dan tongkat-Mu, itulah yang menghibur aku.'],
+      ['tb-id', 'OT', 19, 'Mazmur', 23, 5, 'Engkau menyediakan hidangan bagiku, di hadapan lawanku; Engkau mengurapi kepalaku dengan minyak; pialaku penuh melimpah.'],
+      ['tb-id', 'OT', 19, 'Mazmur', 23, 6, 'Kebajikan dan kemurahan belaka akan mengikuti aku, seumur hidupku; dan aku akan diam dalam rumah TUHAN sepanjang masa.'],
+      ['tb-id', 'OT', 19, 'Mazmur', 119, 105, 'Firman-Mu itu pelita bagi kakiku dan terang bagi jalanku.'],
+      ['tb-id', 'OT', 20, 'Amsal', 3, 5, 'Percayalah kepada TUHAN dengan segenap hatimu, dan janganlah bersandar kepada pengertianmu sendiri.'],
+      ['tb-id', 'OT', 20, 'Amsal', 3, 6, 'Akuilah Dia dalam segala lakumu, maka Ia akan meluruskan jalanmu.'],
+      ['tb-id', 'OT', 23, 'Yesaya', 40, 31, 'tetapi orang-orang yang menanti-nantikan TUHAN mendapat kekuatan baru: mereka seumpama rajawali yang naik terbang dengan kekuatan sayapnya; mereka berlari dan tidak menjadi lesu, mereka berjalan dan tidak menjadi lelah.'],
+      ['tb-id', 'OT', 23, 'Yesaya', 41, 10, 'janganlah takut, sebab Aku menyertai engkau, janganlah bimbang, sebab Aku ini Allahmu; Aku akan meneguhkan, bahkan akan menolong engkau; Aku akan memegang engkau dengan tangan kanan-Ku yang membawa kemenangan.'],
+      ['tb-id', 'OT', 24, 'Yeremia', 29, 11, 'Sebab Aku ini mengetahui rancangan-rancangan apa yang ada pada-Ku mengenai kamu, demikianlah firman TUHAN, yaitu rancangan damai sejahtera dan bukan rancangan kecelakaan, untuk memberikan kepadamu hari depan yang penuh harapan.'],
+      ['tb-id', 'NT', 40, 'Matius', 11, 28, 'Marilah kepada-Ku, semua yang letih lesu dan berbeban berat, Aku akan memberi kelegaan kepadamu.'],
+      ['tb-id', 'NT', 40, 'Matius', 28, 19, 'Karena itu pergilah, jadikanlah semua bangsa murid-Ku dan baptislah mereka dalam nama Bapa dan Anak dan Roh Kudus,'],
+      ['tb-id', 'NT', 43, 'Yohanes', 1, 1, 'Pada mulanya adalah Firman; Firman itu bersama-sama dengan Allah dan Firman itu adalah Allah.'],
+      ['tb-id', 'NT', 43, 'Yohanes', 3, 16, 'Karena begitu besar kasih Allah akan dunia ini, sehingga Ia telah mengaruniakan Anak-Nya yang tunggal, supaya setiap orang yang percaya kepada-Nya tidak binasa, melainkan beroleh hidup yang kekal.'],
+      ['tb-id', 'NT', 43, 'Yohanes', 14, 6, 'Kata Yesus kepadanya: "Akulah jalan dan kebenaran dan hidup. Tidak ada seorangpun yang datang kepada Bapa, kalau tidak melalui Aku."'],
+      ['tb-id', 'NT', 45, 'Roma', 5, 5, 'Dan pengharapan tidak mengecewakan, karena kasih Allah telah dicurahkan di dalam hati kita oleh Roh Kudus yang telah dikaruniakan kepada kita.'],
+      ['tb-id', 'NT', 45, 'Roma', 8, 28, 'Kita tahu sekarang, bahwa Allah turut bekerja dalam segala sesuatu untuk mendatangkan kebaikan bagi mereka yang mengasihi Dia, yaitu bagi mereka yang terpanggil sesuai dengan rencana Allah.'],
+      ['tb-id', 'NT', 45, 'Roma', 12, 12, 'Bersukacitalah dalam pengharapan, sabarlah dalam kesesakan, dan bertekunlah dalam doa!'],
+      ['tb-id', 'NT', 45, 'Roma', 15, 13, 'Semoga Allah, sumber pengharapan, memenuhi kamu dengan segala sukacita dan damai sejahtera dalam iman kamu, supaya oleh kekuatan Roh Kudus kamu berlimpah-limpah dalam pengharapan.'],
+      ['tb-id', 'NT', 46, '1 Korintus', 13, 4, 'Kasih itu sabar; kasih itu murah hati; ia tidak cemburu. Ia tidak memegahkan diri dan tidak sombong.'],
+      ['tb-id', 'NT', 46, '1 Korintus', 13, 13, 'Demikianlah tinggal ketiga hal ini, yaitu iman, pengharapan dan kasih, dan yang paling besar di antaranya ialah kasih.'],
+      ['tb-id', 'NT', 48, 'Galatia', 5, 22, 'Tetapi buah Roh ialah: kasih, sukacita, damai sejahtera, kesabaran, kemurahan, kebaikan, kesetiaan,'],
+      ['tb-id', 'NT', 50, 'Filipi', 4, 6, 'Janganlah hendaknya kamu kuatir tentang apapun juga, tetapi nyatakanlah dalam segala hal keinginanmu kepada Allah dalam doa dan permohonan dengan ucapan syukur.'],
+      ['tb-id', 'NT', 50, 'Filipi', 4, 13, 'Segala perkara dapat kutanggung di dalam Dia yang memberi kekuatan kepadaku.'],
+      ['tb-id', 'NT', 58, 'Ibrani', 11, 1, 'Iman adalah dasar dari segala sesuatu yang kita harapkan dan bukti dari segala sesuatu yang tidak kita lihat.'],
+      ['tb-id', 'NT', 59, 'Yakobus', 5, 7, 'Karena itu, saudara-saudara, bersabarlah sampai kepada kedatangan Tuhan! Sesungguhnya petani menantikan hasil yang berharga dari tanahnya dan ia sabar sampai telah turun hujan musim gugur dan hujan musim semi.'],
+      ['tb-id', 'NT', 62, '1 Yohanes', 4, 8, 'Barangsiapa tidak mengasihi, ia tidak mengenal Allah, sebab Allah adalah kasih.'],
+      ['tb-id', 'NT', 62, '1 Yohanes', 4, 16, 'Kita telah mengenal dan telah percaya akan kasih Allah kepada kita. Allah adalah kasih, dan barangsiapa tetap berada di dalam kasih, ia tetap berada di dalam Allah dan Allah di dalam dia.'],
+      ['tb-id', 'NT', 66, 'Wahyu', 21, 4, 'Dan Ia akan menghapus segala air mata dari mata mereka, dan maut tidak akan ada lagi; tidak akan ada lagi perkabungan, atau ratap tangis, atau dukacita, sebab segala sesuatu yang lama itu telah berlalu.'],
+
+      // KJV comparison verses
+      ['kjv-en', 'OT', 1, 'Kejadian', 1, 1, 'In the beginning God created the heaven and the earth.'],
+      ['kjv-en', 'OT', 19, 'Mazmur', 23, 1, 'The LORD is my shepherd; I shall not want.'],
+      ['kjv-en', 'OT', 19, 'Mazmur', 23, 2, 'He maketh me to lie down in green pastures: he leadeth me beside the still waters.'],
+      ['kjv-en', 'OT', 24, 'Yeremia', 29, 11, 'For I know the thoughts that I think toward you, saith the LORD, thoughts of peace, and not of evil, to give you an expected end.'],
+      ['kjv-en', 'NT', 43, 'Yohanes', 3, 16, 'For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.'],
+      ['kjv-en', 'NT', 45, 'Roma', 8, 28, 'And we know that all things work together for good to them that love God, to them who are the called according to his purpose.'],
+      ['kjv-en', 'NT', 46, '1 Korintus', 13, 4, 'Charity suffereth long, and is kind; charity envieth not; charity vaunteth not itself, is not puffed up,'],
+      ['kjv-en', 'NT', 50, 'Filipi', 4, 13, 'I can do all things through Christ which strengtheneth me.'],
+    ];
+
+    const insertVerse = db.prepare(
+      `INSERT INTO bible_verses (version_id, testament, book_number, book_name, chapter, verse, text)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const v of starterVerses) {
+      insertVerse.run(...v);
+    }
+  }
+
+  // 3. Songs
+  const songCount = (db.prepare('SELECT COUNT(*) as c FROM songs').get() as { c: number }).c;
+  if (songCount === 0) {
+    const starterSongs = [
+      {
+        id: 'song-bahtera',
+        title: 'Bagaikan Bahtera (Kasih Setia-Mu)',
+        artist: 'Tim Pujian Jemaat',
+        author: 'Koleksi Ibadah Lokal',
+        year: 2024,
+        language: 'Indonesia',
+        category: 'Penyembahan',
+        theme: 'Pengharapan & Kesetiaan Tuhan',
+        notes: 'Tempo lambat 72 BPM. Masuk Chorus setelah doa pembuka.',
+        rawLyrics: `[Bait 1]
+Bagaikan bahtera berlayar di samudra luas
+Namun tangan-Mu selalu menopang langkahku
+Meski badai datang menerpa jiwaku
+Ku percaya Engkau Tuhan yang setia
+
+[Chorus]
+Kasih setia-Mu takkan pernah beranjak
+Pengharapanku hanya di dalam-Mu Yesus
+Engkau pelita di dalam kegelapan
+Selamanya ku memuji nama-Mu`,
+      },
+      {
+        id: 'song-gembalaku',
+        title: 'Tuhan Adalah Gembalaku',
+        artist: 'Gendev Worship Team',
+        author: 'Berdasarkan Mazmur 23',
+        year: 2025,
+        language: 'Indonesia',
+        category: 'Pujian & Penyembahan',
+        theme: 'Pemeliharaan & Pengharapan',
+        notes: 'Gunakan background Ocean Calm.',
+        rawLyrics: `[Bait 1]
+Tuhan adalah gembalaku
+Takkan kekurangan aku
+Ia membaringkanku di padang rumput hijau
+Membimbingku ke air yang tenang
+
+[Chorus]
+Engkau menyegarkan jiwaku
+Menuntunku di jalan yang benar
+Sekalipun ku berjalan dalam lembah kelam
+Ku tak takut sebab Engkau besertaku`,
+      },
+      {
+        id: 'song-agung-kasih',
+        title: 'Agunglah Kasih-Mu',
+        artist: 'Paduan Suara Anugerah',
+        author: 'Lagu Rohani Indonesia',
+        year: 2023,
+        language: 'Indonesia',
+        category: 'Pujian Pembuka',
+        theme: 'Kasih & Syukur',
+        notes: 'Pujian pembuka ibadah minggu pagi.',
+        rawLyrics: `[Bait 1]
+Dengan segnap hatiku ku memuji-Mu
+Sebab besar anugerah dan kasih-Mu
+Di setiap musim hidupku Engkau nyata
+Memberi damai dan sukacita
+
+[Chorus]
+Agunglah kasih-Mu Tuhan
+Lebih tinggi dari langit biru
+Kemuliaan-Mu kekal selamanya
+Terpujilah nama-Mu Tuhan`,
+      },
+      {
+        id: 'song-amazing-grace',
+        title: 'Amazing Grace (Ajaib Anugerah)',
+        artist: 'John Newton (Public Domain)',
+        author: 'John Newton',
+        year: 1779,
+        language: 'English / Indonesia',
+        category: 'Hymn',
+        theme: 'Kasih Karunia & Pengharapan',
+        notes: 'Hymn klasik dwibahasa untuk perjamuan kudus.',
+        rawLyrics: `[Verse 1]
+Amazing grace how sweet the sound
+That saved a wretch like me
+I once was lost but now am found
+Was blind but now I see
+
+[Chorus]
+Sungguh ajaib anugerah-Mu
+Menyelamatkan jiwaku
+Dulu ku sesat kini ditemukan
+Oleh kasih-Mu ku dipulihkan`,
+      },
+    ];
+
+    const insertSong = db.prepare(
+      `INSERT INTO songs (id, title, artist, author, year, language, category, theme, notes, raw_lyrics, slides_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    for (const s of starterSongs) {
+      const slides = generateSlidesFromLyrics(
+        s.rawLyrics,
+        'single_line',
+        'shrink_then_split',
+        '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
+        'image'
+      );
+      insertSong.run(
+        s.id,
+        s.title,
+        s.artist,
+        s.author,
+        s.year,
+        s.language,
+        s.category,
+        s.theme,
+        s.notes,
+        s.rawLyrics,
+        JSON.stringify(slides),
+        now,
+        now
+      );
+    }
+  }
+
+  // 4. Media Library (Generated 4 backgrounds)
+  const mediaCount = (db.prepare('SELECT COUNT(*) as c FROM media_items').get() as { c: number }).c;
+  if (mediaCount === 0) {
+    const starterMedia = [
+      {
+        id: 'media-bg-rays',
+        title: 'Sanctuary Light Rays (16:9)',
+        category: 'Worship Backgrounds',
+        media_type: 'image',
+        file_path: 'src/assets/images/bg_worship_light_rays_1795844114752.jpg',
+        url: '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
+        mime_type: 'image/jpeg',
+        file_size: 482000,
+        duration_sec: 0,
+        thumbnail_url: '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
+        is_favorite: 1,
+        folder: 'Backgrounds',
+        metadata_json: JSON.stringify({ resolution: '1920x1080', aspect: '16:9', source: 'AI Worship Pack' }),
+      },
+      {
+        id: 'media-bg-ocean',
+        title: 'Calm Twilight Ocean (16:9)',
+        category: 'Worship Backgrounds',
+        media_type: 'image',
+        file_path: 'src/assets/images/bg_worship_ocean_calm_1795844116168.jpg',
+        url: '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg',
+        mime_type: 'image/jpeg',
+        file_size: 418000,
+        duration_sec: 0,
+        thumbnail_url: '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg',
+        is_favorite: 1,
+        folder: 'Backgrounds',
+        metadata_json: JSON.stringify({ resolution: '1920x1080', aspect: '16:9', source: 'AI Worship Pack' }),
+      },
+      {
+        id: 'media-bg-dawn',
+        title: 'Golden Dawn Clouds (16:9)',
+        category: 'Worship Backgrounds',
+        media_type: 'image',
+        file_path: 'src/assets/images/bg_worship_golden_sky_1795844115592.jpg',
+        url: '/src/assets/images/bg_worship_golden_sky_1795844115592.jpg',
+        mime_type: 'image/jpeg',
+        file_size: 451000,
+        duration_sec: 0,
+        thumbnail_url: '/src/assets/images/bg_worship_golden_sky_1795844115592.jpg',
+        is_favorite: 0,
+        folder: 'Backgrounds',
+        metadata_json: JSON.stringify({ resolution: '1920x1080', aspect: '16:9', source: 'AI Worship Pack' }),
+      },
+      {
+        id: 'media-bg-waves',
+        title: 'Violet Silk Waves (16:9)',
+        category: 'Worship Backgrounds',
+        media_type: 'image',
+        file_path: 'src/assets/images/bg_worship_abstract_waves_1795844117461.jpg',
+        url: '/src/assets/images/bg_worship_abstract_waves_1795844117461.jpg',
+        mime_type: 'image/jpeg',
+        file_size: 394000,
+        duration_sec: 0,
+        thumbnail_url: '/src/assets/images/bg_worship_abstract_waves_1795844117461.jpg',
+        is_favorite: 1,
+        folder: 'Backgrounds',
+        metadata_json: JSON.stringify({ resolution: '1920x1080', aspect: '16:9', source: 'AI Worship Pack' }),
+      },
+    ];
+
+    const insertMedia = db.prepare(
+      `INSERT INTO media_items (id, title, category, media_type, file_path, url, mime_type, file_size, duration_sec, thumbnail_url, is_favorite, folder, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const m of starterMedia) {
+      insertMedia.run(
+        m.id, m.title, m.category, m.media_type, m.file_path, m.url, m.mime_type,
+        m.file_size, m.duration_sec, m.thumbnail_url, m.is_favorite, m.folder, m.metadata_json, now
+      );
+    }
+  }
+
+  // 5. Worship Services
+  const serviceCount = (db.prepare('SELECT COUNT(*) as c FROM worship_services').get() as { c: number }).c;
+  if (serviceCount === 0) {
+    const sundayItems = [
+      { id: 'srv-1', orderType: 'countdown', title: 'Countdown Ibadah Raya', durationMin: 5, contentText: 'Ibadah Raya akan dimulai dalam beberapa saat', notes: 'Putar musik instrumental pelan' },
+      { id: 'srv-2', orderType: 'opening', title: 'Saat Teduh & Panggilan Beribadah', durationMin: 3, bibleRef: 'Mazmur 23:1', contentText: 'TUHAN adalah gembalaku, takkan kekurangan aku.' },
+      { id: 'srv-3', orderType: 'praise', title: 'Agunglah Kasih-Mu', durationMin: 6, songId: 'song-agung-kasih', notes: 'Stand up congregational praise' },
+      { id: 'srv-4', orderType: 'worship', title: 'Bagaikan Bahtera (Kasih Setia-Mu)', durationMin: 8, songId: 'song-bahtera', notes: 'Single line worship flow' },
+      { id: 'srv-5', orderType: 'prayer', title: 'Doa Syafaat Jemaat', durationMin: 5, contentText: 'Mari kita bersatu hati di dalam doa syafaat', notes: 'Background gelap lembut' },
+      { id: 'srv-6', orderType: 'bible', title: 'Pembacaan Alkitab: Yohanes 3:16', durationMin: 4, bibleRef: 'Yohanes 3:16', contentText: 'Karena begitu besar kasih Allah akan dunia ini...' },
+      { id: 'srv-7', orderType: 'sermon', title: 'Khotbah: Pengharapan yang Tidak Mengecewakan', durationMin: 35, bibleRef: 'Roma 5:5', contentText: '1. Kasih Allah dicurahkan\n2. Pengharapan di tengah badai\n3. Hidup yang berbuah' },
+      { id: 'srv-8', orderType: 'offering', title: 'Persembahan Syukur — Tuhan Adalah Gembalaku', durationMin: 6, songId: 'song-gembalaku' },
+      { id: 'srv-9', orderType: 'announcement', title: 'Warta Jemaat Minggu Ini', durationMin: 4, contentText: 'Doa Malam Rabu pukul 19.00 WIB\nPersekutuan Pemuda Sabtu pukul 17.00 WIB' },
+      { id: 'srv-10', orderType: 'closing', title: 'Berkat & Penutup — Amazing Grace', durationMin: 4, songId: 'song-amazing-grace' },
+    ];
+
+    db.prepare(
+      `INSERT INTO worship_services (id, title, service_date, theme, is_template, notes, items_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'service-sunday-1',
+      'Ibadah Raya Minggu Pagi',
+      new Date().toISOString().slice(0, 10),
+      'Pengharapan yang Tidak Mengecewakan',
+      0,
+      'Pastikan Stage Display aktif untuk Worship Leader.',
+      JSON.stringify(sundayItems),
+      now,
+      now
+    );
+
+    db.prepare(
+      `INSERT INTO worship_services (id, title, service_date, theme, is_template, notes, items_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'template-sunday-std',
+      'Template Standar Ibadah Minggu',
+      new Date().toISOString().slice(0, 10),
+      'Liturgi Ibadah Lengkap (10 Bagian)',
+      1,
+      'Template siap pakai untuk ibadah mingguan.',
+      JSON.stringify(sundayItems),
+      now,
+      now
+    );
+  }
+
+  // 6. AI Providers
+  const providerCount = (db.prepare('SELECT COUNT(*) as c FROM ai_providers').get() as { c: number }).c;
+  if (providerCount === 0) {
+    const insertProv = db.prepare(
+      `INSERT INTO ai_providers (id, name, provider_type, endpoint, model, parameters_json, is_default, requires_internet, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    insertProv.run(
+      'prov-gemini',
+      'Gemini AI Studio (Server Managed)',
+      'gemini',
+      '/api/ai',
+      'gemini-4-hydrogen',
+      JSON.stringify({ imageModel: 'gemini-3.1-flash-lite-image', videoModel: 'gemini-omni-1.2-flash', aspectRatio: '16:9' }),
+      1,
+      1,
+      now
+    );
+    insertProv.run(
+      'prov-ollama',
+      'Ollama Local (Offline LLM)',
+      'ollama',
+      'http://127.0.0.1:11434',
+      'llama3.1:8b',
+      JSON.stringify({ temperature: 0.7, num_ctx: 4096 }),
+      0,
+      0,
+      now
+    );
+    insertProv.run(
+      'prov-sd-local',
+      'Automatic1111 / ComfyUI Local (Offline Image)',
+      'stable_diffusion',
+      'http://127.0.0.1:7860',
+      'sdxl-base-1.0',
+      JSON.stringify({ width: 1280, height: 720, steps: 25, cfg_scale: 7 }),
+      0,
+      0,
+      now
+    );
+  }
+
+  // 7. Voice Models
+  const voiceCount = (db.prepare('SELECT COUNT(*) as c FROM voice_models').get() as { c: number }).c;
+  if (voiceCount === 0) {
+    const insertVoice = db.prepare(
+      `INSERT INTO voice_models (id, name, engine, language, size_mb, status, description, local_path, installed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    insertVoice.run(
+      'vosk-model-small-id',
+      'Vosk Indonesian Small (Offline)',
+      'vosk',
+      'id-ID',
+      45,
+      'installed',
+      'Model pengenalan suara Bahasa Indonesia ringan (~45 MB) optimal untuk CPU Celeron & RAM 4GB.',
+      'data/models/vosk-model-small-id',
+      now
+    );
+    insertVoice.run(
+      'whisper-tiny-id',
+      'Whisper.cpp Tiny Multilingual',
+      'whisper.cpp',
+      'id-ID',
+      75,
+      'not_installed',
+      'Whisper.cpp quantized Q5_1 cepat untuk Bahasa Indonesia & Inggris offline.',
+      'data/models/ggml-tiny-q5_1.bin',
+      null
+    );
+    insertVoice.run(
+      'whisper-base-id',
+      'Whisper.cpp Base Multilingual',
+      'whisper.cpp',
+      'id-ID',
+      142,
+      'not_installed',
+      'Akurasi tinggi untuk istilah kitab Alkitab Bahasa Indonesia (disarankan RAM >= 4GB).',
+      'data/models/ggml-base-q5_1.bin',
+      null
+    );
+  }
+}
+
+export function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}

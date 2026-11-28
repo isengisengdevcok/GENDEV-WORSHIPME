@@ -1,0 +1,497 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type {
+  AppPage,
+  AppSettings,
+  EditorState,
+  LiveState,
+  PlaylistItem,
+  PreviewState,
+  Song,
+  StageState,
+  TypographyConfig,
+} from '@/src/types';
+import { DEFAULT_TYPOGRAPHY, generateSlidesFromLyrics } from '@/src/utils/dynamicLyrics';
+import { api } from '@/src/services/api';
+
+const DEFAULT_SETTINGS_CLIENT: AppSettings = {
+  general: {
+    churchName: 'Gereja Kristen Modern',
+    autoSaveIntervalSec: 15,
+    crashRecoveryEnabled: true,
+    installationProfile: 'standard',
+    lowSpecMode: false,
+  },
+  appearance: {
+    theme: 'dark',
+    accentColor: 'violet',
+    language: 'id',
+    compactSidebar: false,
+  },
+  display: {
+    projectorMonitorId: 'display-2',
+    stageMonitorId: 'display-3',
+    projectorResolution: '1920x1080',
+    fullscreenOnLaunch: false,
+  },
+  typography: DEFAULT_TYPOGRAPHY,
+  bible: {
+    defaultVersionId: 'tb-id',
+    showVerseNumbers: true,
+    showVersionOnProjector: true,
+    versesPerSlide: 1,
+  },
+  voice: {
+    activeModelId: 'vosk-model-small-id',
+    microphoneDeviceId: 'default',
+    speechLanguage: 'id-ID',
+    autoLoadModelOnStartup: false,
+    offlineOnlyMode: true,
+  },
+  media: {
+    fadeDurationSec: 3,
+    autoFadeNearEndSec: 4,
+    hardwareAcceleration: true,
+    thumbnailCaching: true,
+  },
+  storage: {
+    mediaLibraryLocation: 'data/media',
+    importFolder: 'data/imports',
+    cacheLocation: 'data/cache',
+    aiOutputLocation: 'data/ai-outputs',
+    backupLocation: 'data/backups',
+  },
+  network: {
+    remoteServerEnabled: true,
+    remotePort: 3000,
+    bindLocalOnly: true,
+    requirePairingCode: true,
+  },
+  shortcuts: {
+    nextSlide: 'ArrowRight',
+    prevSlide: 'ArrowLeft',
+    takeLive: 'Enter',
+    blackScreen: 'b',
+    clearScreen: 'c',
+    toggleLock: 'l',
+  },
+  updates: {
+    channel: 'stable',
+    autoCheckUpdates: false,
+    currentVersion: '1.0.0',
+  },
+};
+
+const INITIAL_EDITOR: EditorState = {
+  songId: null,
+  title: 'Lagu Baru Ibadah',
+  artist: 'Tim Pujian Jemaat',
+  author: '',
+  category: 'Pujian & Penyembahan',
+  language: 'Indonesia',
+  rawLyrics: `[Bait 1]\nBagaikan bahtera berlayar di samudra luas\nNamun tangan-Mu selalu menopang langkahku\n\n[Chorus]\nKasih setia-Mu takkan pernah beranjak\nPengharapanku hanya di dalam-Mu Yesus`,
+  slides: generateSlidesFromLyrics(
+    `[Bait 1]\nBagaikan bahtera berlayar di samudra luas\nNamun tangan-Mu selalu menopang langkahku\n\n[Chorus]\nKasih setia-Mu takkan pernah beranjak\nPengharapanku hanya di dalam-Mu Yesus`,
+    'single_line',
+    'shrink_then_split',
+    '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
+    'image'
+  ),
+  selectedSlideIndex: 0,
+  typography: { ...DEFAULT_TYPOGRAPHY },
+  backgroundUrl: '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
+  backgroundType: 'image',
+  operatorNotes: 'Fokus ke lirik Single Line besar agar terbaca dari balkon belakang.',
+  isDirty: false,
+  lastSavedAt: null,
+};
+
+interface WorshipContextValue {
+  activePage: AppPage;
+  setActivePage: (page: AppPage) => void;
+  editorState: EditorState;
+  setEditorState: React.Dispatch<React.SetStateAction<EditorState>>;
+  loadSongIntoEditor: (song: Song) => void;
+  previewState: PreviewState;
+  setPreviewState: React.Dispatch<React.SetStateAction<PreviewState>>;
+  sendEditorToPreview: () => void;
+  sendPlaylistItemToPreview: (item: PlaylistItem, slideIndex?: number) => void;
+  liveState: LiveState;
+  takePreviewToLive: () => Promise<void>;
+  sendItemDirectlyToLive: (item: PlaylistItem, slideIndex?: number) => Promise<void>;
+  updateLive: (patch: Partial<LiveState>) => Promise<void>;
+  nextLiveSlide: () => Promise<void>;
+  prevLiveSlide: () => Promise<void>;
+  stageState: StageState;
+  updateStage: (patch: Partial<StageState>) => Promise<void>;
+  playlist: PlaylistItem[];
+  setPlaylistAndSync: (items: PlaylistItem[]) => Promise<void>;
+  addToPlaylist: (item: PlaylistItem) => Promise<void>;
+  settings: AppSettings;
+  updateSettings: (next: AppSettings) => Promise<void>;
+  wsConnected: boolean;
+  toastMessage: string | null;
+  notify: (msg: string) => void;
+}
+
+const WorshipContext = createContext<WorshipContextValue | null>(null);
+
+export function WorshipProvider({ children }: { children: React.ReactNode }) {
+  const [activePage, setActivePage] = useState<AppPage>('dashboard');
+  const [editorState, setEditorState] = useState<EditorState>(INITIAL_EDITOR);
+  const [previewState, setPreviewState] = useState<PreviewState>({
+    item: {
+      id: 'preview-init',
+      type: 'song',
+      title: INITIAL_EDITOR.title,
+      subtitle: INITIAL_EDITOR.artist,
+      slides: INITIAL_EDITOR.slides,
+      backgroundUrl: INITIAL_EDITOR.backgroundUrl,
+      backgroundType: INITIAL_EDITOR.backgroundType,
+      operatorNotes: INITIAL_EDITOR.operatorNotes,
+    },
+    slideIndex: 0,
+    progressiveStep: 0,
+    typography: { ...DEFAULT_TYPOGRAPHY },
+  });
+
+  const [liveState, setLiveState] = useState<LiveState>({
+    item: null,
+    slideIndex: 0,
+    progressiveStep: 0,
+    typography: { ...DEFAULT_TYPOGRAPHY },
+    isBlackScreen: false,
+    isClearScreen: false,
+    isLiveLocked: false,
+    isEmergencyScreen: false,
+    emergencyMessage: 'Harap Tenang — Sedang Penyesuaian Teknis Ibadah',
+    activeMediaUrl: null,
+    activeMediaType: null,
+    mediaIsPlaying: false,
+    mediaVolume: 1,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const [stageState, setStageState] = useState<StageState>({
+    countdownSeconds: 300,
+    countdownRunning: false,
+    countdownLabel: 'Ibadah Segera Dimulai',
+    serviceTimerSeconds: 0,
+    serviceTimerRunning: false,
+    stageMessage: '',
+    showClock: true,
+    showNextSlide: true,
+    showNotes: true,
+  });
+
+  const [playlist, setPlaylist] = useState<PlaylistItem[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS_CLIENT);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const channelRef = useRef<BroadcastChannel | null>(null);
+
+  const notify = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3600);
+  }, []);
+
+  // Apply theme class to document root
+  useEffect(() => {
+    const html = document.documentElement;
+    if (settings.appearance.theme === 'dark') {
+      html.classList.add('dark');
+    } else {
+      html.classList.remove('dark');
+    }
+  }, [settings.appearance.theme]);
+
+  // Initial fetch + WebSocket + BroadcastChannel synchronization
+  useEffect(() => {
+    api.getPresentationState().then((data) => {
+      setLiveState(data.liveState);
+      setStageState(data.stageState);
+      setPlaylist(data.playlist);
+      if (data.playlist.length > 0) {
+        setPreviewState((prev) => ({
+          ...prev,
+          item: data.playlist[0],
+          slideIndex: 0,
+        }));
+      }
+    }).catch(() => {});
+
+    api.getSettings().then((s) => setSettings(s)).catch(() => {});
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel('gendev_worshipme_sync');
+      channelRef.current = bc;
+      bc.onmessage = (ev) => {
+        if (ev.data?.type === 'live:update') setLiveState(ev.data.payload);
+        if (ev.data?.type === 'stage:update') setStageState(ev.data.payload);
+      };
+    }
+
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let stopped = false;
+
+    const connectWs = () => {
+      if (stopped) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      ws.onopen = () => setWsConnected(true);
+      ws.onclose = () => {
+        setWsConnected(false);
+        if (!stopped) {
+          reconnectTimer = window.setTimeout(connectWs, 2000);
+        }
+      };
+      ws.onmessage = (msg) => {
+        try {
+          const data = JSON.parse(msg.data);
+          if (data.event === 'state:init') {
+            setLiveState(data.payload.liveState);
+            setStageState(data.payload.stageState);
+            setPlaylist(data.payload.playlist);
+          } else if (data.event === 'live:update') {
+            setLiveState(data.payload);
+          } else if (data.event === 'stage:update') {
+            setStageState(data.payload);
+          } else if (data.event === 'playlist:update') {
+            setPlaylist(data.payload);
+          }
+        } catch {
+          // Ignore malformed WS packet
+        }
+      };
+    };
+    connectWs();
+
+    return () => {
+      stopped = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      ws?.close();
+      channelRef.current?.close();
+    };
+  }, []);
+
+  // IMPORTANT RULE: Editor changes NEVER automatically alter Live Display!
+  // They only update previewState when synced or previewed.
+  const sendEditorToPreview = useCallback(() => {
+    setPreviewState({
+      item: {
+        id: editorState.songId ? `ed-${editorState.songId}` : `ed-draft`,
+        type: 'song',
+        sourceId: editorState.songId ?? undefined,
+        title: editorState.title,
+        subtitle: editorState.artist,
+        slides: editorState.slides,
+        backgroundUrl: editorState.backgroundUrl,
+        backgroundType: editorState.backgroundType,
+        operatorNotes: editorState.operatorNotes,
+      },
+      slideIndex: Math.min(editorState.selectedSlideIndex, Math.max(0, editorState.slides.length - 1)),
+      progressiveStep: 0,
+      typography: { ...editorState.typography },
+    });
+  }, [editorState]);
+
+  const loadSongIntoEditor = useCallback((song: Song) => {
+    const slides = song.slides?.length
+      ? song.slides
+      : generateSlidesFromLyrics(
+          song.rawLyrics,
+          editorState.typography.displayMode,
+          editorState.typography.longTextPolicy,
+          editorState.backgroundUrl,
+          editorState.backgroundType
+        );
+    setEditorState((prev) => ({
+      ...prev,
+      songId: song.id,
+      title: song.title,
+      artist: song.artist,
+      author: song.author,
+      category: song.category,
+      language: song.language,
+      rawLyrics: song.rawLyrics,
+      slides,
+      selectedSlideIndex: 0,
+      operatorNotes: song.notes,
+      isDirty: false,
+      lastSavedAt: song.updatedAt,
+    }));
+  }, [editorState.backgroundType, editorState.backgroundUrl, editorState.typography.displayMode, editorState.typography.longTextPolicy]);
+
+  const sendPlaylistItemToPreview = useCallback((item: PlaylistItem, slideIndex = 0) => {
+    setPreviewState((prev) => ({
+      ...prev,
+      item,
+      slideIndex,
+      progressiveStep: 0,
+    }));
+  }, []);
+
+  const updateLive = useCallback(
+    async (patch: Partial<LiveState>) => {
+      try {
+        const updated = await api.updateLiveState(patch);
+        setLiveState(updated);
+        channelRef.current?.postMessage({ type: 'live:update', payload: updated });
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Gagal memperbarui Live Display');
+      }
+    },
+    [notify]
+  );
+
+  const takePreviewToLive = useCallback(async () => {
+    if (!previewState.item) {
+      notify('Pilih slide atau item di Preview terlebih dahulu.');
+      return;
+    }
+    await updateLive({
+      item: previewState.item,
+      slideIndex: previewState.slideIndex,
+      progressiveStep: previewState.progressiveStep,
+      typography: previewState.typography,
+      isBlackScreen: false,
+      isClearScreen: false,
+      isEmergencyScreen: false,
+    });
+    notify(`Ditayangkan ke Live: ${previewState.item.title}`);
+  }, [notify, previewState, updateLive]);
+
+  const sendItemDirectlyToLive = useCallback(
+    async (item: PlaylistItem, slideIndex = 0) => {
+      await updateLive({
+        item,
+        slideIndex,
+        progressiveStep: 0,
+        isBlackScreen: false,
+        isClearScreen: false,
+        isEmergencyScreen: false,
+      });
+      notify(`Live: ${item.title}`);
+    },
+    [notify, updateLive]
+  );
+
+  const nextLiveSlide = useCallback(async () => {
+    const slides = liveState.item?.slides ?? [];
+    if (slides.length === 0) return;
+    const nextIdx = Math.min(slides.length - 1, liveState.slideIndex + 1);
+    await updateLive({ slideIndex: nextIdx, isBlackScreen: false, isClearScreen: false });
+  }, [liveState.item, liveState.slideIndex, updateLive]);
+
+  const prevLiveSlide = useCallback(async () => {
+    if (!liveState.item) return;
+    const prevIdx = Math.max(0, liveState.slideIndex - 1);
+    await updateLive({ slideIndex: prevIdx, isBlackScreen: false, isClearScreen: false });
+  }, [liveState.item, liveState.slideIndex, updateLive]);
+
+  const updateStage = useCallback(async (patch: Partial<StageState>) => {
+    const updated = await api.updateStageState(patch);
+    setStageState(updated);
+    channelRef.current?.postMessage({ type: 'stage:update', payload: updated });
+  }, []);
+
+  const setPlaylistAndSync = useCallback(async (items: PlaylistItem[]) => {
+    setPlaylist(items);
+    await api.updatePlaylist(items);
+  }, []);
+
+  const addToPlaylist = useCallback(
+    async (item: PlaylistItem) => {
+      const next = [...playlist, item];
+      await setPlaylistAndSync(next);
+      notify(`Ditambahkan ke Playlist: ${item.title}`);
+    },
+    [notify, playlist, setPlaylistAndSync]
+  );
+
+  const updateSettings = useCallback(
+    async (next: AppSettings) => {
+      setSettings(next);
+      await api.saveSettings(next);
+      notify('Pengaturan tersimpan ke SQLite.');
+    },
+    [notify]
+  );
+
+  // Global Keyboard Shortcuts when operator is not typing inside an input/textarea
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key;
+      if (key === settings.shortcuts.nextSlide) {
+        e.preventDefault();
+        void nextLiveSlide();
+      } else if (key === settings.shortcuts.prevSlide) {
+        e.preventDefault();
+        void prevLiveSlide();
+      } else if (key.toLowerCase() === settings.shortcuts.blackScreen.toLowerCase()) {
+        e.preventDefault();
+        void updateLive({ isBlackScreen: !liveState.isBlackScreen });
+      } else if (key.toLowerCase() === settings.shortcuts.clearScreen.toLowerCase()) {
+        e.preventDefault();
+        void updateLive({ isClearScreen: !liveState.isClearScreen });
+      } else if (key.toLowerCase() === settings.shortcuts.toggleLock.toLowerCase()) {
+        e.preventDefault();
+        void updateLive({ isLiveLocked: !liveState.isLiveLocked });
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [liveState.isBlackScreen, liveState.isClearScreen, liveState.isLiveLocked, nextLiveSlide, prevLiveSlide, settings.shortcuts, updateLive]);
+
+  return (
+    <WorshipContext.Provider
+      value={{
+        activePage,
+        setActivePage,
+        editorState,
+        setEditorState,
+        loadSongIntoEditor,
+        previewState,
+        setPreviewState,
+        sendEditorToPreview,
+        sendPlaylistItemToPreview,
+        liveState,
+        takePreviewToLive,
+        sendItemDirectlyToLive,
+        updateLive,
+        nextLiveSlide,
+        prevLiveSlide,
+        stageState,
+        updateStage,
+        playlist,
+        setPlaylistAndSync,
+        addToPlaylist,
+        settings,
+        updateSettings,
+        wsConnected,
+        toastMessage,
+        notify,
+      }}
+    >
+      {children}
+    </WorshipContext.Provider>
+  );
+}
+
+export function useWorshipStore() {
+  const ctx = useContext(WorshipContext);
+  if (!ctx) throw new Error('useWorshipStore must be used inside WorshipProvider');
+  return ctx;
+}

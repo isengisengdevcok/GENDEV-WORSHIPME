@@ -1,0 +1,268 @@
+import type {
+  AIProviderConfig,
+  AppSettings,
+  BibleBookmark,
+  BibleHistoryItem,
+  BibleImportValidationReport,
+  BibleVerse,
+  BibleVersion,
+  LiveState,
+  MediaItem,
+  PlaylistItem,
+  RemoteDevice,
+  Song,
+  StageState,
+  VoiceModelInfo,
+  VoiceSearchResult,
+  WorshipService,
+} from '@/src/types';
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  health: () =>
+    request<{
+      status: string;
+      offlineReady: boolean;
+      counts: { songCount: number; verseCount: number; mediaCount: number; serviceCount: number };
+      geminiConfigured: boolean;
+    }>('/api/health'),
+
+  // Songs
+  getSongs: (q = '', category = '') =>
+    request<Song[]>(`/api/songs?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}`),
+  createSong: (song: Partial<Song> & { displayMode?: string }) =>
+    request<{ id: string; slides: Song['slides'] }>('/api/songs', {
+      method: 'POST',
+      body: JSON.stringify(song),
+    }),
+  updateSong: (id: string, song: Partial<Song> & { displayMode?: string }) =>
+    request<{ id: string; slides: Song['slides'] }>(`/api/songs/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(song),
+    }),
+  deleteSong: (id: string) =>
+    request<{ ok: boolean }>(`/api/songs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Bible
+  getBibleVersions: () => request<BibleVersion[]>('/api/bible/versions'),
+  setDefaultBibleVersion: (versionId: string) =>
+    request<{ ok: boolean }>('/api/bible/versions/default', {
+      method: 'POST',
+      body: JSON.stringify({ versionId }),
+    }),
+  deleteBibleVersion: (id: string) =>
+    request<{ ok: boolean }>(`/api/bible/versions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getBibleVerses: (versionId: string, bookName?: string, chapter?: number) => {
+    const params = new URLSearchParams({ versionId });
+    if (bookName) params.set('bookName', bookName);
+    if (chapter) params.set('chapter', String(chapter));
+    return request<BibleVerse[]>(`/api/bible/verses?${params.toString()}`);
+  },
+  compareBibleVerse: (bookName: string, chapter: number, verse: number) =>
+    request<Array<BibleVerse & { versionName: string }>>(
+      `/api/bible/compare?bookName=${encodeURIComponent(bookName)}&chapter=${chapter}&verse=${verse}`
+    ),
+  searchBible: (q: string, versionId = '') =>
+    request<BibleVerse[]>(`/api/bible/search?q=${encodeURIComponent(q)}&versionId=${encodeURIComponent(versionId)}`),
+  validateBibleImport: (filename: string, content: string) =>
+    request<BibleImportValidationReport>('/api/bible/import/validate', {
+      method: 'POST',
+      body: JSON.stringify({ filename, content }),
+    }),
+  commitBibleImport: (payload: {
+    filename: string;
+    content: string;
+    code: string;
+    name: string;
+    language: string;
+    copyright: string;
+    sourceInfo: string;
+  }) =>
+    request<{ versionId: string; importedVerses: number; report: BibleImportValidationReport }>(
+      '/api/bible/import/commit',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  getBibleBookmarks: () => request<BibleBookmark[]>('/api/bible/bookmarks'),
+  addBibleBookmark: (payload: {
+    versionId: string;
+    bookName: string;
+    chapter: number;
+    verse: number;
+    highlightColor: string;
+    note: string;
+  }) => request<{ id: string }>('/api/bible/bookmarks', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteBibleBookmark: (id: string) =>
+    request<{ ok: boolean }>(`/api/bible/bookmarks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getBibleHistory: () => request<BibleHistoryItem[]>('/api/bible/history'),
+  recordBibleHistory: (payload: { versionId: string; bookName: string; chapter: number; verse?: number }) =>
+    request<{ id: string }>('/api/bible/history', { method: 'POST', body: JSON.stringify(payload) }),
+
+  // Offline Voice
+  getVoiceModels: () => request<VoiceModelInfo[]>('/api/voice/models'),
+  installVoiceModel: (id: string) =>
+    request<{ ok: boolean; status: string }>(`/api/voice/models/${encodeURIComponent(id)}/install`, { method: 'POST' }),
+  uninstallVoiceModel: (id: string) =>
+    request<{ ok: boolean; status: string }>(`/api/voice/models/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  voiceSearch: (transcript: string, versionId: string, engineUsed?: string) =>
+    request<VoiceSearchResult>('/api/voice/search', {
+      method: 'POST',
+      body: JSON.stringify({ transcript, versionId, engineUsed }),
+    }),
+  transcribeAudioCloud: (audioBase64: string, mimeType: string) =>
+    request<{ transcript: string }>('/api/ai/transcribe', {
+      method: 'POST',
+      body: JSON.stringify({ audioBase64, mimeType }),
+    }),
+
+  // Media Library
+  getMedia: (category = '', q = '', sort = 'newest') =>
+    request<MediaItem[]>(
+      `/api/media?category=${encodeURIComponent(category)}&q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}`
+    ),
+  uploadMedia: (payload: {
+    filename: string;
+    title: string;
+    category: string;
+    mediaType: 'image' | 'video' | 'audio';
+    mimeType: string;
+    dataBase64: string;
+    folder: string;
+    durationSec?: number;
+  }) => request<{ id: string; url: string }>('/api/media/upload', { method: 'POST', body: JSON.stringify(payload) }),
+  updateMedia: (id: string, patch: Partial<Pick<MediaItem, 'title' | 'isFavorite' | 'folder' | 'category'>>) =>
+    request<{ ok: boolean }>(`/api/media/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  deleteMedia: (id: string) =>
+    request<{ ok: boolean }>(`/api/media/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Worship Planner
+  getServices: () => request<WorshipService[]>('/api/services'),
+  createService: (service: Partial<WorshipService>) =>
+    request<{ id: string }>('/api/services', { method: 'POST', body: JSON.stringify(service) }),
+  updateService: (id: string, service: Partial<WorshipService>) =>
+    request<{ id: string }>(`/api/services/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(service) }),
+  duplicateService: (id: string, asTemplate = false, title?: string) =>
+    request<{ id: string; title: string }>(`/api/services/${encodeURIComponent(id)}/duplicate`, {
+      method: 'POST',
+      body: JSON.stringify({ asTemplate, title }),
+    }),
+  deleteService: (id: string) =>
+    request<{ ok: boolean }>(`/api/services/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Presentation & Stage
+  getPresentationState: () =>
+    request<{ liveState: LiveState; stageState: StageState; playlist: PlaylistItem[] }>('/api/presentation/state'),
+  updateLiveState: (patch: Partial<LiveState>) =>
+    request<LiveState>('/api/presentation/live', { method: 'POST', body: JSON.stringify(patch) }),
+  updateStageState: (patch: Partial<StageState>) =>
+    request<StageState>('/api/presentation/stage', { method: 'POST', body: JSON.stringify(patch) }),
+  updatePlaylist: (items: PlaylistItem[]) =>
+    request<PlaylistItem[]>('/api/presentation/playlist', { method: 'POST', body: JSON.stringify({ items }) }),
+
+  // Remote Controller
+  getRemoteInfo: () =>
+    request<{ pairingCode: string; lanIps: string[]; port: number; bindLocalOnly: boolean; enabled: boolean }>(
+      '/api/remote/info'
+    ),
+  regeneratePairingCode: () =>
+    request<{ pairingCode: string }>('/api/remote/pairing/regenerate', { method: 'POST' }),
+  pairRemoteDevice: (pairingCode: string, deviceName: string) =>
+    request<{ id: string; deviceName: string; token: string }>('/api/remote/pair', {
+      method: 'POST',
+      body: JSON.stringify({ pairingCode, deviceName }),
+    }),
+  getRemoteDevices: () => request<RemoteDevice[]>('/api/remote/devices'),
+  revokeRemoteDevice: (id: string) =>
+    request<{ ok: boolean }>(`/api/remote/devices/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  sendRemoteCommand: (token: string, action: string, payload?: unknown) =>
+    request<{ ok: boolean; liveState: LiveState }>('/api/remote/command', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ action, payload }),
+    }),
+
+  // AI Creative Studio & Assistant
+  getAiProviders: () => request<AIProviderConfig[]>('/api/ai/providers'),
+  addAiProvider: (provider: Omit<AIProviderConfig, 'id' | 'createdAt'>) =>
+    request<{ id: string }>('/api/ai/providers', { method: 'POST', body: JSON.stringify(provider) }),
+  setDefaultAiProvider: (id: string) =>
+    request<{ ok: boolean }>(`/api/ai/providers/${encodeURIComponent(id)}/default`, { method: 'POST' }),
+  deleteAiProvider: (id: string) =>
+    request<{ ok: boolean }>(`/api/ai/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runDesignAssistant: (topic: string, mode = 'worship_theme', providerId?: string) =>
+    request<{
+      provider: string;
+      offline: boolean;
+      result: {
+        themeTitle: string;
+        imagePrompt: string;
+        paletteHex: string[];
+        recommendedFont: string;
+        typographyAdvice: string;
+        announcementDraft: string;
+        scriptureVisualIdea: string;
+      };
+    }>('/api/ai/design-assistant', { method: 'POST', body: JSON.stringify({ topic, mode, providerId }) }),
+  generateAiImage: (payload: {
+    prompt: string;
+    aspectRatio?: string;
+    sourceImageBase64?: string;
+    sourceMimeType?: string;
+    title?: string;
+    model?: string;
+  }) => request<{ id: string; url: string; title: string }>('/api/ai/generate-image', { method: 'POST', body: JSON.stringify(payload) }),
+  generateAiVideo: (payload: {
+    prompt: string;
+    aspectRatio?: string;
+    duration?: string;
+    sourceImageBase64?: string;
+    sourceMimeType?: string;
+    title?: string;
+  }) => request<{ id: string; url: string; title: string }>('/api/ai/generate-video', { method: 'POST', body: JSON.stringify(payload) }),
+  runWorshipAssistant: (prompt: string) =>
+    request<{
+      offlineFallback: boolean;
+      verifiedDatabaseVerses: Array<{
+        book_name: string;
+        chapter: number;
+        verse: number;
+        text: string;
+        version_code: string;
+      }>;
+      verifiedLocalSongs: Array<{ id: string; title: string; artist: string; theme: string }>;
+      generativePlan: {
+        serviceTitle: string;
+        liturgySummary?: string[];
+        backgroundIdeas?: string[];
+        announcementDraft?: string;
+        sermonOutline?: string[];
+        note?: string;
+      };
+    }>('/api/ai/worship-assistant', { method: 'POST', body: JSON.stringify({ prompt }) }),
+
+  // Settings & Backup
+  getSettings: () => request<AppSettings>('/api/settings'),
+  saveSettings: (settings: AppSettings) =>
+    request<{ ok: boolean }>('/api/settings', { method: 'PUT', body: JSON.stringify(settings) }),
+  exportBackup: () => request<Record<string, unknown>>('/api/backup/export'),
+  createServerSnapshot: () =>
+    request<{ filename: string; path: string; exportedAt: string }>('/api/backup/snapshot', { method: 'POST' }),
+  restoreBackup: (data: Record<string, unknown>) =>
+    request<{ ok: boolean; restoredAt: string }>('/api/backup/restore', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+};

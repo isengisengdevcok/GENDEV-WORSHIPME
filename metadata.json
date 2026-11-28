@@ -1,0 +1,6 @@
+{
+  "name": "GENDEV WORSHIPME",
+  "description": "AI-Powered Worship Presentation & Multimedia Desktop Suite with Triple-View Lyrics Engine, Multi-Version Bible, Offline Voice Search, Stage Display, and LAN Remote Controller.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

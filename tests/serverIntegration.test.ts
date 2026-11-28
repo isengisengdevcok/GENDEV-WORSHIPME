@@ -1,0 +1,264 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { AddressInfo } from 'node:net';
+import WebSocket from 'ws';
+import { createAppServer } from '../server';
+
+let baseUrl = '';
+let wsUrl = '';
+let closeServer: () => Promise<void>;
+
+beforeAll(async () => {
+  const { httpServer, db } = await createAppServer({ dbPath: ':memory:', skipVite: true });
+  await new Promise<void>((resolve) => {
+    httpServer.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = httpServer.address() as AddressInfo;
+  baseUrl = `http://127.0.0.1:${addr.port}`;
+  wsUrl = `ws://127.0.0.1:${addr.port}/ws`;
+  closeServer = () =>
+    new Promise<void>((resolve) => {
+      httpServer.close(() => {
+        db.close();
+        resolve();
+      });
+    });
+});
+
+afterAll(async () => {
+  if (closeServer) await closeServer();
+});
+
+async function api(path: string, init?: RequestInit) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const json = await res.json();
+  return { status: res.status, json };
+}
+
+describe('GENDEV WORSHIPME Server & SQLite Integration', () => {
+  it('returns healthy offline-ready counts and starter corpus', async () => {
+    const { status, json } = await api('/api/health');
+    expect(status).toBe(200);
+    expect(json.status).toBe('ok');
+    expect(json.offlineReady).toBe(true);
+    expect(json.counts.songCount).toBeGreaterThanOrEqual(4);
+    expect(json.counts.verseCount).toBeGreaterThanOrEqual(25);
+  });
+
+  it('supports FTS5 partial-lyrics search ("Bagaikan bahtera") and Song CRUD', async () => {
+    const search = await api('/api/songs?q=Bagaikan%20bahtera');
+    expect(search.status).toBe(200);
+    expect(search.json.length).toBeGreaterThanOrEqual(1);
+    expect(search.json[0].title).toContain('Bagaikan Bahtera');
+
+    const created = await api('/api/songs', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'Lagu Uji Ibadah',
+        artist: 'Tim Uji',
+        rawLyrics: '[Bait 1]\nKami datang menyembahMu\nDengan segenap hati',
+      }),
+    });
+    expect(created.status).toBe(201);
+    expect(created.json.slides.length).toBe(2);
+
+    const updated = await api(`/api/songs/${created.json.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        title: 'Lagu Uji Ibadah (Revisi)',
+        rawLyrics: '[Chorus]\nHaleluya Amin',
+      }),
+    });
+    expect(updated.status).toBe(200);
+
+    const deleted = await api(`/api/songs/${created.json.id}`, { method: 'DELETE' });
+    expect(deleted.status).toBe(200);
+  });
+
+  it('imports a new Bible version non-destructively and preserves TB', async () => {
+    const sample = `Yohanes 3:16 | For God so loved the world.\nMazmur 23:1 | The LORD is my shepherd.`;
+    const val = await api('/api/bible/import/validate', {
+      method: 'POST',
+      body: JSON.stringify({ filename: 'en.txt', content: sample }),
+    });
+    expect(val.status).toBe(200);
+    expect(val.json.totalVerses).toBe(2);
+
+    const commit = await api('/api/bible/import/commit', {
+      method: 'POST',
+      body: JSON.stringify({
+        filename: 'en.txt',
+        content: sample,
+        code: 'EN-TEST',
+        name: 'English Test Translation',
+        language: 'English',
+      }),
+    });
+    expect(commit.status).toBe(201);
+    expect(commit.json.importedVerses).toBe(2);
+
+    const versions = await api('/api/bible/versions');
+    expect(versions.json.some((v: { id: string }) => v.id === 'tb-id')).toBe(true);
+    expect(versions.json.some((v: { id: string }) => v.id === commit.json.versionId)).toBe(true);
+
+    const del = await api(`/api/bible/versions/${commit.json.versionId}`, { method: 'DELETE' });
+    expect(del.status).toBe(200);
+  });
+
+  it('resolves offline Indonesian voice queries and manages local voice models', async () => {
+    const refRes = await api('/api/voice/search', {
+      method: 'POST',
+      body: JSON.stringify({ transcript: 'Yohanes tiga ayat enam belas' }),
+    });
+    expect(refRes.status).toBe(200);
+    expect(refRes.json.intent).toBe('reference');
+    expect(refRes.json.verses[0].bookName).toBe('Yohanes');
+    expect(refRes.json.verses[0].verse).toBe(16);
+
+    const themeRes = await api('/api/voice/search', {
+      method: 'POST',
+      body: JSON.stringify({ transcript: 'Cari ayat tentang gembala' }),
+    });
+    expect(themeRes.status).toBe(200);
+    expect(themeRes.json.verses.some((v: { bookName: string }) => v.bookName === 'Mazmur')).toBe(true);
+
+    const install = await api('/api/voice/models/whisper-tiny-id/install', { method: 'POST' });
+    expect(install.status).toBe(200);
+    expect(install.json.status).toBe('installed');
+  });
+
+  it('enforces Live Lock isolation, WebSocket live updates, and LAN Remote Bearer auth', async () => {
+    // Connect WebSocket client and wait for initial state
+    const wsEvents: string[] = [];
+    const ws = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('message', (raw) => {
+        const msg = JSON.parse(String(raw));
+        wsEvents.push(msg.event);
+        resolve();
+      });
+      ws.once('error', reject);
+    });
+    expect(wsEvents).toContain('state:init');
+
+    // Lock live output
+    const locked = await api('/api/presentation/live', {
+      method: 'POST',
+      body: JSON.stringify({ isLiveLocked: true }),
+    });
+    expect(locked.status).toBe(200);
+    expect(locked.json.isLiveLocked).toBe(true);
+
+    // Reject updates while Live Lock active (HTTP 423)
+    const blocked = await api('/api/presentation/live', {
+      method: 'POST',
+      body: JSON.stringify({ isBlackScreen: true }),
+    });
+    expect(blocked.status).toBe(423);
+
+    // Unlock
+    const unlocked = await api('/api/presentation/live', {
+      method: 'POST',
+      body: JSON.stringify({ isLiveLocked: false }),
+    });
+    expect(unlocked.status).toBe(200);
+
+    // Remote pairing workflow
+    const info = await api('/api/remote/info');
+    expect(info.json.pairingCode).toMatch(/^\d{6}$/);
+
+    const badPair = await api('/api/remote/pair', {
+      method: 'POST',
+      body: JSON.stringify({ pairingCode: '000000', deviceName: 'Bad' }),
+    });
+    expect(badPair.status).toBe(401);
+
+    const unauthCmd = await api('/api/remote/command', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'toggle_black' }),
+    });
+    expect(unauthCmd.status).toBe(401);
+
+    const paired = await api('/api/remote/pair', {
+      method: 'POST',
+      body: JSON.stringify({ pairingCode: info.json.pairingCode, deviceName: 'Ponsel WL' }),
+    });
+    expect(paired.status).toBe(201);
+    expect(paired.json.token).toBeTruthy();
+
+    const authCmd = await api('/api/remote/command', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${paired.json.token}` },
+      body: JSON.stringify({ action: 'toggle_black' }),
+    });
+    expect(authCmd.status).toBe(200);
+    expect(authCmd.json.liveState.isBlackScreen).toBe(true);
+
+    // Revoke device -> token stops working immediately
+    await api(`/api/remote/devices/${paired.json.id}`, { method: 'DELETE' });
+    const afterRevoke = await api('/api/remote/command', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${paired.json.token}` },
+      body: JSON.stringify({ action: 'toggle_black' }),
+    });
+    expect(afterRevoke.status).toBe(401);
+
+    ws.close();
+  });
+
+  it('supports Worship Planner CRUD, service duplication, and Backup Export/Restore', async () => {
+    const srv = await api('/api/services', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'Ibadah Pemuda Uji',
+        theme: 'Berjalan Dalam Terang',
+        items: [],
+      }),
+    });
+    expect(srv.status).toBe(201);
+
+    const dup = await api(`/api/services/${srv.json.id}/duplicate`, {
+      method: 'POST',
+      body: JSON.stringify({ asTemplate: true }),
+    });
+    expect(dup.status).toBe(201);
+    expect(dup.json.isTemplate).toBe(true);
+
+    const exported = await api('/api/backup/export');
+    expect(exported.status).toBe(200);
+    expect(Array.isArray(exported.json.songs)).toBe(true);
+
+    const restored = await api('/api/backup/restore', {
+      method: 'POST',
+      body: JSON.stringify(exported.json),
+    });
+    expect(restored.status).toBe(200);
+    expect(restored.json.ok).toBe(true);
+  });
+
+  it('safely uploads and deletes media files within uploads directory', async () => {
+    const tinyPngB64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const upload = await api('/api/media/upload', {
+      method: 'POST',
+      body: JSON.stringify({
+        filename: '../../evil_test.png',
+        title: 'Test Pixel',
+        category: 'Backgrounds',
+        mediaType: 'image',
+        mimeType: 'image/png',
+        dataBase64: tinyPngB64,
+      }),
+    });
+    expect(upload.status).toBe(201);
+    expect(upload.json.url).toMatch(/^\/uploads\/.*evil_test\.png$/);
+
+    const del = await api(`/api/media/${upload.json.id}`, { method: 'DELETE' });
+    expect(del.status).toBe(200);
+  });
+});

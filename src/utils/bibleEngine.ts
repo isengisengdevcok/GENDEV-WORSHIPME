@@ -1,0 +1,415 @@
+import type { BibleImportFormat, BibleImportValidationReport } from '@/src/types';
+
+export interface BibleBookMeta {
+  number: number;
+  nameId: string;
+  nameEn: string;
+  testament: 'OT' | 'NT';
+  chapters: number;
+  aliases: string[];
+}
+
+export const BIBLE_BOOKS: BibleBookMeta[] = [
+  { number: 1, nameId: 'Kejadian', nameEn: 'Genesis', testament: 'OT', chapters: 50, aliases: ['kej', 'gen', 'kejadian', 'genesis'] },
+  { number: 2, nameId: 'Keluaran', nameEn: 'Exodus', testament: 'OT', chapters: 40, aliases: ['kel', 'exo', 'keluaran', 'exodus'] },
+  { number: 3, nameId: 'Imamat', nameEn: 'Leviticus', testament: 'OT', chapters: 27, aliases: ['ima', 'lev', 'imamat', 'leviticus'] },
+  { number: 4, nameId: 'Bilangan', nameEn: 'Numbers', testament: 'OT', chapters: 36, aliases: ['bil', 'num', 'bilangan', 'numbers'] },
+  { number: 5, nameId: 'Ulangan', nameEn: 'Deuteronomy', testament: 'OT', chapters: 34, aliases: ['ula', 'deu', 'ulangan', 'deuteronomy'] },
+  { number: 6, nameId: 'Yosua', nameEn: 'Joshua', testament: 'OT', chapters: 24, aliases: ['yos', 'jos', 'yosua', 'joshua'] },
+  { number: 7, nameId: 'Hakim-hakim', nameEn: 'Judges', testament: 'OT', chapters: 21, aliases: ['hak', 'jdg', 'hakim', 'hakim-hakim', 'judges'] },
+  { number: 8, nameId: 'Rut', nameEn: 'Ruth', testament: 'OT', chapters: 4, aliases: ['rut', 'ruth'] },
+  { number: 9, nameId: '1 Samuel', nameEn: '1 Samuel', testament: 'OT', chapters: 31, aliases: ['1sam', '1 samuel', 'satu samuel'] },
+  { number: 10, nameId: '2 Samuel', nameEn: '2 Samuel', testament: 'OT', chapters: 24, aliases: ['2sam', '2 samuel', 'dua samuel'] },
+  { number: 11, nameId: '1 Raja-raja', nameEn: '1 Kings', testament: 'OT', chapters: 22, aliases: ['1raj', '1 raja', '1 raja-raja', 'satu raja'] },
+  { number: 12, nameId: '2 Raja-raja', nameEn: '2 Kings', testament: 'OT', chapters: 25, aliases: ['2raj', '2 raja', '2 raja-raja', 'dua raja'] },
+  { number: 13, nameId: '1 Tawarikh', nameEn: '1 Chronicles', testament: 'OT', chapters: 29, aliases: ['1taw', '1 tawarikh', 'satu tawarikh'] },
+  { number: 14, nameId: '2 Tawarikh', nameEn: '2 Chronicles', testament: 'OT', chapters: 36, aliases: ['2taw', '2 tawarikh', 'dua tawarikh'] },
+  { number: 15, nameId: 'Ezra', nameEn: 'Ezra', testament: 'OT', chapters: 10, aliases: ['ezr', 'ezra'] },
+  { number: 16, nameId: 'Nehemia', nameEn: 'Nehemiah', testament: 'OT', chapters: 13, aliases: ['neh', 'nehemia', 'nehemiah'] },
+  { number: 17, nameId: 'Ester', nameEn: 'Esther', testament: 'OT', chapters: 10, aliases: ['est', 'ester', 'esther'] },
+  { number: 18, nameId: 'Ayub', nameEn: 'Job', testament: 'OT', chapters: 42, aliases: ['ayb', 'job', 'ayub'] },
+  { number: 19, nameId: 'Mazmur', nameEn: 'Psalms', testament: 'OT', chapters: 150, aliases: ['mzm', 'psa', 'mazmur', 'psalm', 'psalms'] },
+  { number: 20, nameId: 'Amsal', nameEn: 'Proverbs', testament: 'OT', chapters: 31, aliases: ['ams', 'pro', 'amsal', 'proverbs'] },
+  { number: 21, nameId: 'Pengkhotbah', nameEn: 'Ecclesiastes', testament: 'OT', chapters: 12, aliases: ['pkh', 'ecc', 'pengkhotbah'] },
+  { number: 22, nameId: 'Kidung Agung', nameEn: 'Song of Solomon', testament: 'OT', chapters: 8, aliases: ['kid', 'kidung agung'] },
+  { number: 23, nameId: 'Yesaya', nameEn: 'Isaiah', testament: 'OT', chapters: 66, aliases: ['yes', 'isa', 'yesaya', 'isaiah'] },
+  { number: 24, nameId: 'Yeremia', nameEn: 'Jeremiah', testament: 'OT', chapters: 52, aliases: ['yer', 'jer', 'yeremia', 'jeremiah'] },
+  { number: 25, nameId: 'Ratapan', nameEn: 'Lamentations', testament: 'OT', chapters: 5, aliases: ['rat', 'lam', 'ratapan'] },
+  { number: 26, nameId: 'Yehezkiel', nameEn: 'Ezekiel', testament: 'OT', chapters: 48, aliases: ['yeh', 'eze', 'yehezkiel', 'ezekiel'] },
+  { number: 27, nameId: 'Daniel', nameEn: 'Daniel', testament: 'OT', chapters: 12, aliases: ['dan', 'daniel'] },
+  { number: 28, nameId: 'Hosea', nameEn: 'Hosea', testament: 'OT', chapters: 14, aliases: ['hos', 'hosea'] },
+  { number: 29, nameId: 'Yoel', nameEn: 'Joel', testament: 'OT', chapters: 3, aliases: ['yoe', 'joel', 'yoel'] },
+  { number: 30, nameId: 'Amos', nameEn: 'Amos', testament: 'OT', chapters: 9, aliases: ['amo', 'amos'] },
+  { number: 31, nameId: 'Obaja', nameEn: 'Obadiah', testament: 'OT', chapters: 1, aliases: ['oba', 'obaja'] },
+  { number: 32, nameId: 'Yunus', nameEn: 'Jonah', testament: 'OT', chapters: 4, aliases: ['yun', 'jon', 'yunus', 'jonah'] },
+  { number: 33, nameId: 'Mikha', nameEn: 'Micah', testament: 'OT', chapters: 7, aliases: ['mik', 'mic', 'mikha', 'micah'] },
+  { number: 34, nameId: 'Nahum', nameEn: 'Nahum', testament: 'OT', chapters: 3, aliases: ['nah', 'nahum'] },
+  { number: 35, nameId: 'Habakuk', nameEn: 'Habakkuk', testament: 'OT', chapters: 3, aliases: ['hab', 'habakuk'] },
+  { number: 36, nameId: 'Zefanya', nameEn: 'Zephaniah', testament: 'OT', chapters: 3, aliases: ['zef', 'zefanya'] },
+  { number: 37, nameId: 'Hagai', nameEn: 'Haggai', testament: 'OT', chapters: 2, aliases: ['hag', 'hagai'] },
+  { number: 38, nameId: 'Zakharia', nameEn: 'Zechariah', testament: 'OT', chapters: 14, aliases: ['zak', 'zakharia'] },
+  { number: 39, nameId: 'Maleakhi', nameEn: 'Malachi', testament: 'OT', chapters: 4, aliases: ['mal', 'maleakhi', 'malachi'] },
+  { number: 40, nameId: 'Matius', nameEn: 'Matthew', testament: 'NT', chapters: 28, aliases: ['mat', 'matius', 'matthew'] },
+  { number: 41, nameId: 'Markus', nameEn: 'Mark', testament: 'NT', chapters: 16, aliases: ['mrk', 'mar', 'markus', 'mark'] },
+  { number: 42, nameId: 'Lukas', nameEn: 'Luke', testament: 'NT', chapters: 24, aliases: ['luk', 'lukas', 'luke'] },
+  { number: 43, nameId: 'Yohanes', nameEn: 'John', testament: 'NT', chapters: 21, aliases: ['yoh', 'joh', 'yohanes', 'john'] },
+  { number: 44, nameId: 'Kisah Para Rasul', nameEn: 'Acts', testament: 'NT', chapters: 28, aliases: ['kis', 'act', 'kisah para rasul', 'kisah rasul', 'acts'] },
+  { number: 45, nameId: 'Roma', nameEn: 'Romans', testament: 'NT', chapters: 16, aliases: ['rom', 'roma', 'romans'] },
+  { number: 46, nameId: '1 Korintus', nameEn: '1 Corinthians', testament: 'NT', chapters: 16, aliases: ['1kor', '1 korintus', 'satu korintus'] },
+  { number: 47, nameId: '2 Korintus', nameEn: '2 Corinthians', testament: 'NT', chapters: 13, aliases: ['2kor', '2 korintus', 'dua korintus'] },
+  { number: 48, nameId: 'Galatia', nameEn: 'Galatians', testament: 'NT', chapters: 6, aliases: ['gal', 'galatia', 'galatians'] },
+  { number: 49, nameId: 'Efesus', nameEn: 'Ephesians', testament: 'NT', chapters: 6, aliases: ['efe', 'eph', 'efesus', 'ephesians'] },
+  { number: 50, nameId: 'Filipi', nameEn: 'Philippians', testament: 'NT', chapters: 4, aliases: ['flp', 'php', 'filipi', 'philippians'] },
+  { number: 51, nameId: 'Kolose', nameEn: 'Colossians', testament: 'NT', chapters: 4, aliases: ['kol', 'col', 'kolose', 'colossians'] },
+  { number: 52, nameId: '1 Tesalonika', nameEn: '1 Thessalonians', testament: 'NT', chapters: 5, aliases: ['1tes', '1 tesalonika', 'satu tesalonika'] },
+  { number: 53, nameId: '2 Tesalonika', nameEn: '2 Thessalonians', testament: 'NT', chapters: 3, aliases: ['2tes', '2 tesalonika', 'dua tesalonika'] },
+  { number: 54, nameId: '1 Timotius', nameEn: '1 Timothy', testament: 'NT', chapters: 6, aliases: ['1tim', '1 timotius', 'satu timotius'] },
+  { number: 55, nameId: '2 Timotius', nameEn: '2 Timothy', testament: 'NT', chapters: 4, aliases: ['2tim', '2 timotius', 'dua timotius'] },
+  { number: 56, nameId: 'Titus', nameEn: 'Titus', testament: 'NT', chapters: 3, aliases: ['tit', 'titus'] },
+  { number: 57, nameId: 'Filemon', nameEn: 'Philemon', testament: 'NT', chapters: 1, aliases: ['flm', 'filemon'] },
+  { number: 58, nameId: 'Ibrani', nameEn: 'Hebrews', testament: 'NT', chapters: 13, aliases: ['ibr', 'heb', 'ibrani', 'hebrews'] },
+  { number: 59, nameId: 'Yakobus', nameEn: 'James', testament: 'NT', chapters: 5, aliases: ['yak', 'jas', 'yakobus', 'james'] },
+  { number: 60, nameId: '1 Petrus', nameEn: '1 Peter', testament: 'NT', chapters: 5, aliases: ['1pet', '1 petrus', 'satu petrus'] },
+  { number: 61, nameId: '2 Petrus', nameEn: '2 Peter', testament: 'NT', chapters: 3, aliases: ['2pet', '2 petrus', 'dua petrus'] },
+  { number: 62, nameId: '1 Yohanes', nameEn: '1 John', testament: 'NT', chapters: 5, aliases: ['1yoh', '1 yohanes', 'satu yohanes'] },
+  { number: 63, nameId: '2 Yohanes', nameEn: '2 John', testament: 'NT', chapters: 1, aliases: ['2yoh', '2 yohanes', 'dua yohanes'] },
+  { number: 64, nameId: '3 Yohanes', nameEn: '3 John', testament: 'NT', chapters: 1, aliases: ['3yoh', '3 yohanes', 'tiga yohanes'] },
+  { number: 65, nameId: 'Yudas', nameEn: 'Jude', testament: 'NT', chapters: 1, aliases: ['yud', 'yudas', 'jude'] },
+  { number: 66, nameId: 'Wahyu', nameEn: 'Revelation', testament: 'NT', chapters: 22, aliases: ['wah', 'rev', 'wahyu', 'revelation'] },
+];
+
+export function findBibleBook(input: string): BibleBookMeta | undefined {
+  const norm = input.trim().toLowerCase().replace(/\s+/g, ' ');
+  return BIBLE_BOOKS.find(
+    (b) =>
+      b.nameId.toLowerCase() === norm ||
+      b.nameEn.toLowerCase() === norm ||
+      b.aliases.includes(norm)
+  );
+}
+
+const INDONESIAN_NUMBERS: Record<string, number> = {
+  nol: 0, satu: 1, se: 1, dua: 2, tiga: 3, empat: 4, lima: 5,
+  enam: 6, tujuh: 7, delapan: 8, sembilan: 9, sepuluh: 10,
+  sebelas: 11, 'dua belas': 12, 'tiga belas': 13, 'empat belas': 14,
+  'lima belas': 15, 'enam belas': 16, 'tujuh belas': 17, 'delapan belas': 18,
+  'sembilan belas': 19, 'dua puluh': 20, 'tiga puluh': 30, 'empat puluh': 40,
+  'lima puluh': 50, 'enam puluh': 60, 'tujuh puluh': 70, 'delapan puluh': 80,
+  'sembilan puluh': 90, seratus: 100,
+};
+
+/**
+ * Converts spoken Indonesian number phrases like "dua puluh tiga" or "enam belas" into integers.
+ */
+export function replaceIndonesianSpokenNumbers(input: string): string {
+  let text = input.toLowerCase();
+  // Handle compound hundreds + tens + units: "seratus dua puluh tiga"
+  text = text.replace(
+    /\b(seratus|dua ratus)?\s*(dua puluh|tiga puluh|empat puluh|lima puluh|enam puluh|tujuh puluh|delapan puluh|sembilan puluh)?\s*(sebelas|dua belas|tiga belas|empat belas|lima belas|enam belas|tujuh belas|delapan belas|sembilan belas|sepuluh|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)?\b/g,
+    (match, hundred, ten, unit) => {
+      if (!hundred && !ten && !unit) return match;
+      // Don't replace "satu" if it's part of a book prefix like "satu korintus" unless followed by chapter
+      let total = 0;
+      if (hundred === 'seratus') total += 100;
+      else if (hundred === 'dua ratus') total += 200;
+      if (ten && INDONESIAN_NUMBERS[ten]) total += INDONESIAN_NUMBERS[ten];
+      if (unit && INDONESIAN_NUMBERS[unit]) total += INDONESIAN_NUMBERS[unit];
+      return total > 0 ? ` ${total} ` : match;
+    }
+  );
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+export interface ParsedVoiceQuery {
+  intent: 'reference' | 'thematic' | 'keyword';
+  bookName?: string;
+  chapter?: number;
+  verse?: number;
+  searchQuery: string;
+}
+
+/**
+ * Parses Indonesian voice commands such as:
+ * - "Yohanes tiga ayat enam belas"
+ * - "Mazmur pasal dua puluh tiga"
+ * - "Cari ayat tentang kasih"
+ * - "Ayat tentang Tuhan sebagai gembala"
+ */
+export function parseIndonesianBibleVoiceQuery(transcript: string): ParsedVoiceQuery {
+  const cleaned = transcript.trim();
+  const lower = cleaned.toLowerCase();
+
+  // Check thematic prefix first
+  const thematicMatch = lower.match(/(?:cari\s+)?(?:ayat\s+)?(?:tentang|mengenai|soal)\s+(.+)/i);
+  if (thematicMatch) {
+    const topic = thematicMatch[1].replace(/[.?!"']/g, '').trim();
+    return {
+      intent: 'thematic',
+      searchQuery: topic,
+    };
+  }
+
+  // Normalize spoken Indonesian numbers
+  const normalized = replaceIndonesianSpokenNumbers(lower)
+    .replace(/\bpasal\b/g, ' ')
+    .replace(/\bayat\b/g, ':')
+    .replace(/\s*:\s*/g, ':')
+    .replace(/[.,!?]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Match book + chapter + optional verse (e.g. "yohanes 3:16", "mazmur 23", "1 korintus 13:4")
+  const sortedBooks = [...BIBLE_BOOKS].sort((a, b) => b.nameId.length - a.nameId.length);
+  for (const book of sortedBooks) {
+    const candidates = [book.nameId.toLowerCase(), book.nameEn.toLowerCase(), ...book.aliases];
+    for (const alias of candidates) {
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`^${escaped}\\s+(\\d+)(?:[:\\s]+(\\d+))?$`, 'i');
+      const m = normalized.match(regex);
+      if (m) {
+        return {
+          intent: 'reference',
+          bookName: book.nameId,
+          chapter: Number(m[1]),
+          verse: m[2] ? Number(m[2]) : undefined,
+          searchQuery: cleaned,
+        };
+      }
+    }
+  }
+
+  // Fallback keyword search
+  const stripped = lower.replace(/^(cari|carikan|tampilkan|buka)\s+(ayat\s+)?/i, '').trim();
+  return {
+    intent: 'keyword',
+    searchQuery: stripped || cleaned,
+  };
+}
+
+export interface ParsedBibleVerse {
+  testament: 'OT' | 'NT';
+  bookNumber: number;
+  bookName: string;
+  chapter: number;
+  verse: number;
+  text: string;
+}
+
+export function detectBibleFormat(filename: string, content: string): BibleImportFormat {
+  const lowerName = filename.toLowerCase();
+  const head = content.slice(0, 1500).trim();
+  if (lowerName.endsWith('.usfm') || lowerName.endsWith('.sfm') || /\\id\s+/m.test(head)) return 'usfm';
+  if (head.includes('<osis') || head.includes('<osisText')) return 'osis';
+  if (head.includes('<XMLBIBLE') || head.includes('<BIBLEBOOK')) return 'zefania';
+  if (lowerName.endsWith('.json') || head.startsWith('{') || head.startsWith('[')) return 'json';
+  if (lowerName.endsWith('.csv') || /^[^,\n]+,\s*\d+,\s*\d+,/m.test(head)) return 'csv';
+  return 'txt';
+}
+
+const USFM_BOOK_MAP: Record<string, number> = {
+  GEN: 1, EXO: 2, LEV: 3, NUM: 4, DEU: 5, JOS: 6, JDG: 7, RUT: 8, '1SA': 9, '2SA': 10,
+  '1KI': 11, '2KI': 12, '1CH': 13, '2CH': 14, EZR: 15, NEH: 16, EST: 17, JOB: 18, PSA: 19, PRO: 20,
+  ECC: 21, SNG: 22, ISA: 23, JER: 24, LAM: 25, EZK: 26, DAN: 27, HOS: 28, JOL: 29, AMO: 30,
+  OBA: 31, JON: 32, MIC: 33, NAM: 34, HAB: 35, ZEP: 36, HAG: 37, ZEC: 38, MAL: 39,
+  MAT: 40, MRK: 41, LUK: 42, JHN: 43, ACT: 44, ROM: 45, '1CO': 46, '2CO': 47, GAL: 48, EPH: 49,
+  PHP: 50, COL: 51, '1TH': 52, '2TH': 53, '1TI': 54, '2TI': 55, TIT: 56, PHM: 57, HEB: 58, JAS: 59,
+  '1PE': 60, '2PE': 61, '1JN': 62, '2JN': 63, '3JN': 64, JUD: 65, REV: 66,
+};
+
+export function parseAndValidateBibleImport(
+  filename: string,
+  content: string
+): { report: BibleImportValidationReport; verses: ParsedBibleVerse[] } {
+  const format = detectBibleFormat(filename, content);
+  const verses: ParsedBibleVerse[] = [];
+  const malformedLines: string[] = [];
+
+  if (format === 'usfm') {
+    let currentBook = BIBLE_BOOKS[0];
+    let currentChapter = 1;
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      const idMatch = line.match(/^\\id\s+([A-Z0-9]{3})/i);
+      if (idMatch) {
+        const num = USFM_BOOK_MAP[idMatch[1].toUpperCase()];
+        if (num) currentBook = BIBLE_BOOKS[num - 1];
+        continue;
+      }
+      const cMatch = line.match(/^\\c\s+(\d+)/);
+      if (cMatch) {
+        currentChapter = Number(cMatch[1]);
+        continue;
+      }
+      const vMatch = line.match(/^\\v\s+(\d+)\s+(.+)$/);
+      if (vMatch) {
+        const cleanText = vMatch[2].replace(/\\[a-z]+\*?/gi, '').trim();
+        verses.push({
+          testament: currentBook.testament,
+          bookNumber: currentBook.number,
+          bookName: currentBook.nameId,
+          chapter: currentChapter,
+          verse: Number(vMatch[1]),
+          text: cleanText,
+        });
+      }
+    }
+  } else if (format === 'zefania') {
+    const bookRegex = /<BIBLEBOOK[^>]*bnumber="(\d+)"[^>]*?(?:bname="([^"]*)")?[^>]*>([\s\S]*?)<\/BIBLEBOOK>/gi;
+    let bMatch: RegExpExecArray | null;
+    while ((bMatch = bookRegex.exec(content)) !== null) {
+      const bNum = Number(bMatch[1]);
+      const meta = BIBLE_BOOKS[bNum - 1] ?? findBibleBook(bMatch[2] || '') ?? BIBLE_BOOKS[0];
+      const bBody = bMatch[3];
+      const chapRegex = /<CHAPTER[^>]*cnumber="(\d+)"[^>]*>([\s\S]*?)<\/CHAPTER>/gi;
+      let cMatch: RegExpExecArray | null;
+      while ((cMatch = chapRegex.exec(bBody)) !== null) {
+        const chap = Number(cMatch[1]);
+        const vRegex = /<VERS[^>]*vnumber="(\d+)"[^>]*>([\s\S]*?)<\/VERS>/gi;
+        let vMatch: RegExpExecArray | null;
+        while ((vMatch = vRegex.exec(cMatch[2])) !== null) {
+          const text = vMatch[2].replace(/<[^>]+>/g, '').trim();
+          verses.push({
+            testament: meta.testament,
+            bookNumber: meta.number,
+            bookName: bMatch[2]?.trim() || meta.nameId,
+            chapter: chap,
+            verse: Number(vMatch[1]),
+            text,
+          });
+        }
+      }
+    }
+  } else if (format === 'osis') {
+    const verseRegex = /<verse[^>]*osisID="([^."]+)\.(\d+)\.(\d+)"[^>]*>([\s\S]*?)<\/verse>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = verseRegex.exec(content)) !== null) {
+      const meta = findBibleBook(m[1]) ?? BIBLE_BOOKS[0];
+      verses.push({
+        testament: meta.testament,
+        bookNumber: meta.number,
+        bookName: meta.nameId,
+        chapter: Number(m[2]),
+        verse: Number(m[3]),
+        text: m[4].replace(/<[^>]+>/g, '').trim(),
+      });
+    }
+  } else if (format === 'json') {
+    try {
+      const parsed = JSON.parse(content);
+      const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed.verses) ? parsed.verses : [];
+      for (const row of rows) {
+        const meta =
+          findBibleBook(String(row.book || row.bookName || '')) ??
+          BIBLE_BOOKS[(Number(row.bookNumber) || 1) - 1] ??
+          BIBLE_BOOKS[0];
+        if (row.chapter && row.verse && row.text) {
+          verses.push({
+            testament: meta.testament,
+            bookNumber: meta.number,
+            bookName: String(row.bookName || row.book || meta.nameId),
+            chapter: Number(row.chapter),
+            verse: Number(row.verse),
+            text: String(row.text).trim(),
+          });
+        } else {
+          malformedLines.push(JSON.stringify(row).slice(0, 80));
+        }
+      }
+    } catch {
+      malformedLines.push('Format JSON tidak valid');
+    }
+  } else if (format === 'csv') {
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || (i === 0 && /book|kitab/i.test(line))) continue;
+      const m = line.match(/^"?([^",]+)"?,\s*(\d+),\s*(\d+),\s*"?(.*?)"?$/);
+      if (m) {
+        const meta = findBibleBook(m[1]);
+        verses.push({
+          testament: meta?.testament ?? 'NT',
+          bookNumber: meta?.number ?? 1,
+          bookName: meta?.nameId ?? m[1].trim(),
+          chapter: Number(m[2]),
+          verse: Number(m[3]),
+          text: m[4].replace(/""/g, '"').trim(),
+        });
+      } else {
+        malformedLines.push(`Baris ${i + 1}: ${line.slice(0, 60)}`);
+      }
+    }
+  } else {
+    // Structured TXT: e.g. "Yohanes 3:16 | Karena begitu besar..." or "Yohanes 3:16 Karena begitu besar..."
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || line.startsWith('#')) continue;
+      const m = line.match(/^([1-3]?\s*[A-Za-zÀ-ÿ-]+)\s+(\d+):(\d+)\s*(?:\||\t|-|:)?\s*(.+)$/);
+      if (m) {
+        const meta = findBibleBook(m[1]);
+        verses.push({
+          testament: meta?.testament ?? 'NT',
+          bookNumber: meta?.number ?? 1,
+          bookName: meta?.nameId ?? m[1].trim(),
+          chapter: Number(m[2]),
+          verse: Number(m[3]),
+          text: m[4].trim(),
+        });
+      } else {
+        malformedLines.push(`Baris ${i + 1}: ${line.slice(0, 60)}`);
+      }
+    }
+  }
+
+  // Duplicate detection & missing sequence validation
+  const seen = new Set<string>();
+  const deduped: ParsedBibleVerse[] = [];
+  let duplicateCount = 0;
+  const chapterVerses = new Map<string, number[]>();
+
+  for (const v of verses) {
+    const key = `${v.bookNumber}:${v.chapter}:${v.verse}`;
+    if (seen.has(key)) {
+      duplicateCount += 1;
+      continue;
+    }
+    seen.add(key);
+    deduped.push(v);
+
+    const chapKey = `${v.bookName} ${v.chapter}`;
+    const arr = chapterVerses.get(chapKey) ?? [];
+    arr.push(v.verse);
+    chapterVerses.set(chapKey, arr);
+  }
+
+  const missingSequenceWarnings: string[] = [];
+  for (const [chapKey, nums] of chapterVerses.entries()) {
+    const sorted = [...nums].sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i] - sorted[i - 1] > 1) {
+        missingSequenceWarnings.push(`${chapKey}: lompat dari ayat ${sorted[i - 1]} ke ${sorted[i]}`);
+        if (missingSequenceWarnings.length >= 12) break;
+      }
+    }
+    if (missingSequenceWarnings.length >= 12) break;
+  }
+
+  const uniqueBooks = new Set(deduped.map((v) => v.bookName));
+  const uniqueChapters = new Set(deduped.map((v) => `${v.bookName}:${v.chapter}`));
+
+  return {
+    report: {
+      detectedFormat: format,
+      totalBooks: uniqueBooks.size,
+      totalChapters: uniqueChapters.size,
+      totalVerses: deduped.length,
+      duplicateCount,
+      missingSequenceWarnings,
+      malformedLines: malformedLines.slice(0, 12),
+      sampleVerses: deduped.slice(0, 6),
+    },
+    verses: deduped,
+  };
+}

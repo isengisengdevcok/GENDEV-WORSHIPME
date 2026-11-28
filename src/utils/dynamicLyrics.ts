@@ -1,0 +1,310 @@
+import type {
+  LongTextPolicy,
+  LyricsDisplayMode,
+  SlideContent,
+  TypographyConfig,
+} from '@/src/types';
+
+export const DEFAULT_TYPOGRAPHY: TypographyConfig = {
+  fontFamily: 'Plus Jakarta Sans',
+  fontWeight: 700,
+  maxFontSize: 108,
+  minFontSize: 34,
+  manualFontSize: null,
+  textColor: '#FFFFFF',
+  textAlign: 'center',
+  verticalAlign: 'middle',
+  textShadow: true,
+  textOutline: false,
+  outlineColor: '#000000',
+  textBackgroundOpacity: 0,
+  backgroundOverlayOpacity: 0.35,
+  safeAreaPaddingPct: 8,
+  displayMode: 'single_line',
+  longTextPolicy: 'shrink_then_split',
+  transition: 'fade',
+  transitionDurationMs: 260,
+};
+
+function detectSectionType(label: string): SlideContent['sectionType'] {
+  const lower = label.toLowerCase();
+  if (lower.includes('chorus') || lower.includes('reff')) return 'chorus';
+  if (lower.includes('pre-chorus') || lower.includes('pre chorus')) return 'pre-chorus';
+  if (lower.includes('bridge')) return 'bridge';
+  if (lower.includes('outro') || lower.includes('ending')) return 'outro';
+  return 'verse';
+}
+
+/**
+ * Splits a long single line cleanly at word boundaries without ever breaking words.
+ */
+export function splitLineAtWordBoundary(line: string, maxChars: number): string[] {
+  const trimmed = line.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= maxChars) return [trimmed];
+
+  const words = trimmed.split(/\s+/);
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    if (!current) {
+      current = word;
+    } else if (current.length + 1 + word.length <= maxChars) {
+      current = `${current} ${word}`;
+    } else {
+      chunks.push(current);
+      current = word;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+/**
+ * Auto Slide Generator: parses raw lyrics with [Bait 1], [Chorus], [Bridge], etc.
+ * and creates slides optimized for Single Line, Double Line, Paragraph, or Progressive mode.
+ */
+export function generateSlidesFromLyrics(
+  rawLyrics: string,
+  mode: LyricsDisplayMode = 'single_line',
+  longTextPolicy: LongTextPolicy = 'shrink_then_split',
+  backgroundUrl?: string,
+  backgroundType: 'image' | 'video' | 'color' = 'image'
+): SlideContent[] {
+  const lines = rawLyrics.replace(/\r\n/g, '\n').split('\n');
+  const sections: Array<{ label: string; type: SlideContent['sectionType']; lines: string[] }> = [];
+
+  let currentLabel = 'Bait 1';
+  let currentLines: string[] = [];
+  let verseCounter = 1;
+
+  const pushCurrent = () => {
+    const cleaned = currentLines.map((l) => l.trim()).filter(Boolean);
+    if (cleaned.length > 0) {
+      sections.push({
+        label: currentLabel,
+        type: detectSectionType(currentLabel),
+        lines: cleaned,
+      });
+    }
+    currentLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const headerMatch = line.match(/^\[([^\]]+)\]$/) || line.match(/^(Bait\s*\d*|Verse\s*\d*|Chorus|Reff|Bridge|Pre-Chorus|Outro)\s*:?$/i);
+    if (headerMatch) {
+      pushCurrent();
+      currentLabel = headerMatch[1].trim();
+      continue;
+    }
+    if (line === '') {
+      if (currentLines.length > 0) {
+        pushCurrent();
+        verseCounter += 1;
+        currentLabel = `Bait ${verseCounter}`;
+      }
+      continue;
+    }
+    currentLines.push(line);
+  }
+  pushCurrent();
+
+  if (sections.length === 0) return [];
+
+  const slides: SlideContent[] = [];
+  const maxSafeChars = longTextPolicy === 'auto_split' ? 42 : 68;
+
+  for (const sec of sections) {
+    if (mode === 'single_line') {
+      sec.lines.forEach((ln) => {
+        const splitLines =
+          longTextPolicy === 'auto_split' || (longTextPolicy === 'shrink_then_split' && ln.length > 68)
+            ? splitLineAtWordBoundary(ln, maxSafeChars)
+            : [ln];
+        splitLines.forEach((piece, idx) => {
+          slides.push({
+            id: `slide-${slides.length + 1}`,
+            label: splitLines.length > 1 ? `${sec.label} (${idx + 1}/${splitLines.length})` : sec.label,
+            sectionType: sec.type,
+            text: piece,
+            lines: [piece],
+            backgroundUrl,
+            backgroundType,
+          });
+        });
+      });
+    } else if (mode === 'double_line') {
+      for (let i = 0; i < sec.lines.length; i += 2) {
+        const pair = sec.lines.slice(i, i + 2);
+        slides.push({
+          id: `slide-${slides.length + 1}`,
+          label: sec.label,
+          sectionType: sec.type,
+          text: pair.join('\n'),
+          lines: pair,
+          backgroundUrl,
+          backgroundType,
+        });
+      }
+    } else if (mode === 'progressive') {
+      // Progressive reveals 1 line at a time while keeping prior lines dimmed/visible
+      for (let i = 0; i < sec.lines.length; i++) {
+        slides.push({
+          id: `slide-${slides.length + 1}`,
+          label: `${sec.label} (${i + 1}/${sec.lines.length})`,
+          sectionType: sec.type,
+          text: sec.lines.join('\n'),
+          lines: sec.lines,
+          progressiveIndex: i,
+          backgroundUrl,
+          backgroundType,
+        });
+      }
+    } else {
+      // Paragraph mode: up to 4 lines per slide
+      for (let i = 0; i < sec.lines.length; i += 4) {
+        const block = sec.lines.slice(i, i + 4);
+        slides.push({
+          id: `slide-${slides.length + 1}`,
+          label: sec.label,
+          sectionType: sec.type,
+          text: block.join('\n'),
+          lines: block,
+          backgroundUrl,
+          backgroundType,
+        });
+      }
+    }
+  }
+
+  return slides;
+}
+
+let measureCanvas: HTMLCanvasElement | null = null;
+
+function measureLineWidthPx(text: string, fontSize: number, fontFamily: string, fontWeight: number): number {
+  if (typeof document !== 'undefined') {
+    if (!measureCanvas) {
+      measureCanvas = document.createElement('canvas');
+    }
+    const ctx = measureCanvas.getContext('2d');
+    if (ctx) {
+      ctx.font = `${fontWeight} ${fontSize}px "${fontFamily}", sans-serif`;
+      return ctx.measureText(text).width;
+    }
+  }
+  // Deterministic fallback for Node/test environments
+  return text.length * fontSize * 0.54;
+}
+
+export interface DynamicLayoutResult {
+  fontSize: number;
+  lines: string[];
+  overflowsMinFont: boolean;
+  suggestSplit: boolean;
+}
+
+/**
+ * Computes optimal font size so lyrics are as large and readable as possible
+ * inside the safe area without breaking words or overflowing the viewport.
+ */
+export function computeDynamicLayout(
+  rawText: string,
+  typography: TypographyConfig,
+  viewportWidth = 1920,
+  viewportHeight = 1080
+): DynamicLayoutResult {
+  const safeFactor = 1 - (typography.safeAreaPaddingPct * 2) / 100;
+  const maxWidth = viewportWidth * safeFactor;
+  const maxHeight = viewportHeight * safeFactor;
+
+  const inputLines = rawText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (inputLines.length === 0) {
+    return {
+      fontSize: typography.maxFontSize,
+      lines: [''],
+      overflowsMinFont: false,
+      suggestSplit: false,
+    };
+  }
+
+  if (typography.manualFontSize && typography.manualFontSize > 0) {
+    return {
+      fontSize: typography.manualFontSize,
+      lines: inputLines,
+      overflowsMinFont: false,
+      suggestSplit: false,
+    };
+  }
+
+  const fits = (lines: string[], size: number): boolean => {
+    const lineHeight = size * 1.24;
+    if (lines.length * lineHeight > maxHeight) return false;
+    for (const ln of lines) {
+      if (measureLineWidthPx(ln, size, typography.fontFamily, typography.fontWeight) > maxWidth) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const findMaxFittingSize = (lines: string[]): number => {
+    let low = typography.minFontSize;
+    let high = typography.maxFontSize;
+    let best = -1;
+
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      if (fits(lines, mid)) {
+        best = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return best;
+  };
+
+  let bestSize = findMaxFittingSize(inputLines);
+  if (bestSize !== -1) {
+    return {
+      fontSize: bestSize,
+      lines: inputLines,
+      overflowsMinFont: false,
+      suggestSplit: false,
+    };
+  }
+
+  // Text doesn't fit on one line at minFontSize
+  if (typography.displayMode === 'single_line' && typography.longTextPolicy === 'wrap_two_lines') {
+    const wrapped = inputLines.flatMap((ln) => {
+      const mid = Math.ceil(ln.length / 2);
+      return splitLineAtWordBoundary(ln, Math.max(16, mid));
+    });
+    const wrappedSize = findMaxFittingSize(wrapped);
+    if (wrappedSize !== -1) {
+      return {
+        fontSize: wrappedSize,
+        lines: wrapped,
+        overflowsMinFont: false,
+        suggestSplit: false,
+      };
+    }
+  }
+
+  // Fallback: wrap cleanly at word boundaries and suggest splitting to next slide
+  const safeWrapped = inputLines.flatMap((ln) => splitLineAtWordBoundary(ln, 38));
+  const fallbackSize = Math.max(typography.minFontSize, findMaxFittingSize(safeWrapped));
+  return {
+    fontSize: fallbackSize === -1 ? typography.minFontSize : fallbackSize,
+    lines: safeWrapped,
+    overflowsMinFont: true,
+    suggestSplit: true,
+  };
+}
