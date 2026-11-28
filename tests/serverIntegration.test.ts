@@ -1,7 +1,18 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import WebSocket from 'ws';
 import { createAppServer } from '../server';
+import {
+  convertImageBufferToWebp,
+  convertVideoBufferToWebm,
+  isWebmBuffer,
+  isWebpBuffer,
+  resolveFfmpegBinary,
+} from '../server/mediaTranscoder';
 
 let baseUrl = '';
 let wsUrl = '';
@@ -288,5 +299,40 @@ describe('GENDEV WORSHIPME Server & SQLite Integration', () => {
     expect(lit.status).toBe(200);
     expect(Array.isArray(lit.json.items)).toBe(true);
     expect(lit.json.items.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('transcodes generated images to .webp and videos to .webm cleanly via FFmpeg', async () => {
+    const tmpPng = path.join(os.tmpdir(), `test-worshipme-${Date.now()}.png`);
+    const tmpMp4 = path.join(os.tmpdir(), `test-worshipme-${Date.now()}.mp4`);
+    try {
+      execFileSync(
+        resolveFfmpegBinary(),
+        ['-y', '-f', 'lavfi', '-i', 'color=c=purple:s=64x36:d=1', '-frames:v', '1', tmpPng],
+        { stdio: 'ignore' }
+      );
+      const pngBuf = fs.readFileSync(tmpPng);
+      const webpBuf = await convertImageBufferToWebp(pngBuf, 'png');
+      expect(isWebpBuffer(webpBuf)).toBe(true);
+
+      // Idempotent if already WebP
+      const webpAgain = await convertImageBufferToWebp(webpBuf, 'webp');
+      expect(webpAgain.equals(webpBuf)).toBe(true);
+
+      execFileSync(resolveFfmpegBinary(), ['-y', '-f', 'lavfi', '-i', 'color=c=navy:s=160x90:d=0.5', tmpMp4], {
+        stdio: 'ignore',
+      });
+      const mp4Buf = fs.readFileSync(tmpMp4);
+      const webmBuf = await convertVideoBufferToWebm(mp4Buf, 'mp4', 'video/mp4');
+      expect(isWebmBuffer(webmBuf)).toBe(true);
+    } finally {
+      fs.rmSync(tmpPng, { force: true });
+      fs.rmSync(tmpMp4, { force: true });
+    }
+
+    const badImg = await api('/api/ai/generate-image', { method: 'POST', body: JSON.stringify({}) });
+    expect(badImg.status).toBe(400);
+
+    const badVid = await api('/api/ai/generate-video', { method: 'POST', body: JSON.stringify({}) });
+    expect(badVid.status).toBe(400);
   });
 });

@@ -221,17 +221,47 @@ export const api = {
     aspectRatio?: string;
     sourceImageBase64?: string;
     sourceMimeType?: string;
+    previousInteractionId?: string;
     title?: string;
     model?: string;
-  }) => request<{ id: string; url: string; title: string }>('/api/ai/generate-image', { method: 'POST', body: JSON.stringify(payload) }),
+    imageSize?: '1K' | '2K' | '4K';
+    enhancePrompt?: boolean;
+    providerId?: string;
+  }) =>
+    request<{
+      id: string;
+      url: string;
+      title: string;
+      mimeType: string;
+      format: 'webp';
+      interactionId?: string;
+      refinedPrompt?: string;
+      workflowSteps?: Array<{
+        id: string;
+        name: string;
+        model: string;
+        status: 'completed' | 'skipped';
+        detail: string;
+        interactionId?: string;
+      }>;
+    }>('/api/ai/generate-image', { method: 'POST', body: JSON.stringify(payload) }),
   generateAiVideo: (payload: {
     prompt: string;
     aspectRatio?: string;
     duration?: string;
     sourceImageBase64?: string;
     sourceMimeType?: string;
+    previousInteractionId?: string;
     title?: string;
-  }) => request<{ id: string; url: string; title: string }>('/api/ai/generate-video', { method: 'POST', body: JSON.stringify(payload) }),
+  }) =>
+    request<{
+      id: string;
+      url: string;
+      title: string;
+      mimeType: string;
+      format: 'webm';
+      interactionId?: string;
+    }>('/api/ai/generate-video', { method: 'POST', body: JSON.stringify(payload) }),
   runWorshipAssistant: (prompt: string) =>
     request<{
       offlineFallback: boolean;

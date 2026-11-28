@@ -2,12 +2,35 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import dotenv from 'dotenv';
 import type { DatabaseSync } from 'node:sqlite';
 import { GoogleGenAI, Type } from '@google/genai';
+import { convertImageBufferToWebp, convertVideoBufferToWebm } from './mediaTranscoder.js';
+
+export function resolveGeminiApiKey(): string | null {
+  const envKey = process.env.GEMINI_API_KEY?.trim();
+  if (envKey && envKey !== 'MY_GEMINI_API_KEY') {
+    return envKey;
+  }
+  try {
+    const envPath = path.resolve(process.cwd(), '.env');
+    if (fs.existsSync(envPath)) {
+      const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf-8'));
+      const fileKey = parsed.GEMINI_API_KEY?.trim();
+      if (fileKey && fileKey !== 'MY_GEMINI_API_KEY') {
+        process.env.GEMINI_API_KEY = fileKey;
+        return fileKey;
+      }
+    }
+  } catch {
+    // Ignore local .env read failures
+  }
+  return null;
+}
 
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+  const apiKey = resolveGeminiApiKey();
+  if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -18,18 +41,22 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-function formatAiError(err: unknown): { status: number; message: string } {
+function formatAiError(err: unknown): { status: number; message: string; requiresPaidKey?: boolean } {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('403')) {
     return {
       status: 403,
-      message: 'API key Gemini tidak valid atau belum diatur. Silakan periksa Settings > Secrets (GEMINI_API_KEY).',
+      requiresPaidKey: true,
+      message:
+        'API key Gemini tidak valid atau belum diatur. Pilih kunci API manual/berbayar lewat AI Studio Settings > Secrets (GEMINI_API_KEY) atau file .env server.',
     };
   }
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
     return {
       status: 429,
-      message: 'Kuota API Gemini tercapai atau model ini memerlukan API key berbayar di Settings > Secrets.',
+      requiresPaidKey: true,
+      message:
+        'Kuota API Gemini tercapai atau model gambar/video ini memerlukan API key berbayar di AI Studio Settings > Secrets (GEMINI_API_KEY).',
     };
   }
   return { status: 500, message: raw };
@@ -159,10 +186,49 @@ export function createAiRouter(db: DatabaseSync): express.Router {
       }
     }
 
+    // Support local OpenAI-compatible LAN endpoint (LM Studio, LocalAI, vLLM) if selected
+    if (provider && provider.provider_type === 'openai_compatible') {
+      try {
+        const base = String(provider.endpoint).replace(/\/+$/, '');
+        const url = base.endsWith('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+        const customToken = process.env.OPENAI_COMPATIBLE_API_KEY?.trim();
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(customToken ? { Authorization: `Bearer ${customToken}` } : {}),
+          },
+          body: JSON.stringify({
+            model: String(provider.model),
+            response_format: { type: 'json_object' },
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'Anda adalah AI Design Assistant multimedia ibadah gereja. Balas JSON valid dengan field: themeTitle, imagePrompt, paletteHex[], recommendedFont, typographyAdvice, announcementDraft, scriptureVisualIdea.',
+              },
+              { role: 'user', content: `Mode: ${mode}. Tema: ${topic}` },
+            ],
+          }),
+        });
+        if (!resp.ok) throw new Error(`OpenAI-compatible HTTP ${resp.status}`);
+        const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const text = data.choices?.[0]?.message?.content || '{}';
+        res.json({ provider: provider.name, offline: !provider.requires_internet, result: JSON.parse(text) });
+        return;
+      } catch (err) {
+        res.status(502).json({
+          error: `Gagal menghubungi provider OpenAI-compatible di ${String(provider.endpoint)}: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        return;
+      }
+    }
+
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'GEMINI_API_KEY belum dikonfigurasi pada server. Atur di Settings > Secrets atau pilih provider Ollama lokal.',
+        requiresPaidKey: true,
+        error: 'GEMINI_API_KEY belum dikonfigurasi pada server. Atur di AI Studio Settings > Secrets atau pilih provider Ollama lokal.',
       });
       return;
     }
@@ -193,73 +259,246 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
       const parsed = JSON.parse((response.text ?? '{}').trim());
       res.json({ provider: 'Gemini AI Studio', offline: false, result: parsed });
     } catch (err) {
-      const { status, message } = formatAiError(err);
-      res.status(status).json({ error: message });
+      const { status, message, requiresPaidKey } = formatAiError(err);
+      res.status(status).json({ error: message, requiresPaidKey });
     }
   });
 
-  // Text-to-Image and Image-to-Image
+  // Google AI Interactions Workflow for Image Generation & Iterative Editing (Always saves .webp)
   router.post('/generate-image', async (req, res) => {
-    const { prompt, aspectRatio = '16:9', sourceImageBase64, sourceMimeType, title, model = 'gemini-3.1-flash-lite-image' } = req.body ?? {};
+    const {
+      prompt,
+      aspectRatio = '16:9',
+      sourceImageBase64,
+      sourceMimeType,
+      previousInteractionId,
+      title,
+      model = 'gemini-3.1-flash-lite-image',
+      imageSize = '1K',
+      enhancePrompt = true,
+      providerId,
+    } = req.body ?? {};
     if (!prompt || typeof prompt !== 'string') {
       res.status(400).json({ error: 'Prompt gambar wajib diisi.' });
       return;
     }
 
+    const safeAspectRatio = ['16:9', '4:3', '1:1', '9:16', '3:4'].includes(String(aspectRatio))
+      ? String(aspectRatio)
+      : '16:9';
+
+    const provider = providerId
+      ? (db.prepare('SELECT * FROM ai_providers WHERE id = ?').get(providerId) as Record<string, unknown> | undefined)
+      : (db.prepare('SELECT * FROM ai_providers WHERE is_default = 1').get() as Record<string, unknown> | undefined);
+
+    const workflowSteps: Array<{
+      id: string;
+      name: string;
+      model: string;
+      status: 'completed' | 'skipped';
+      detail: string;
+      interactionId?: string;
+    }> = [];
+
+    // Support offline Stable Diffusion WebUI (Automatic1111) if selected as default or explicit provider
+    if (provider && provider.provider_type === 'stable_diffusion') {
+      try {
+        const endpoint = String(provider.endpoint).replace(/\/+$/, '');
+        const width = safeAspectRatio === '9:16' ? 720 : safeAspectRatio === '1:1' ? 1024 : 1280;
+        const height = safeAspectRatio === '9:16' ? 1280 : safeAspectRatio === '1:1' ? 1024 : 720;
+        const sdResp = await fetch(`${endpoint}/sdapi/v1/txt2img`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt, width, height, steps: 24, cfg_scale: 7 }),
+        });
+        if (!sdResp.ok) throw new Error(`Stable Diffusion HTTP ${sdResp.status}`);
+        const sdJson = (await sdResp.json()) as { images?: string[] };
+        const rawB64 = sdJson.images?.[0];
+        if (!rawB64) throw new Error('Stable Diffusion tidak mengembalikan gambar.');
+
+        const webpBuf = await convertImageBufferToWebp(Buffer.from(rawB64, 'base64'), 'png');
+        const filename = `ai_bg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.webp`;
+        const savedPath = path.join(generatedDir, filename);
+        fs.writeFileSync(savedPath, webpBuf);
+        const savedUrl = `/generated/${filename}`;
+
+        workflowSteps.push({
+          id: 'sd-local',
+          name: 'Local Stable Diffusion + Konversi .WEBP',
+          model: String(provider.model),
+          status: 'completed',
+          detail: 'Gambar lokal dikonversi ke WebP terkompresi.',
+        });
+
+        const id = `media-ai-${crypto.randomUUID().slice(0, 8)}`;
+        const now = new Date().toISOString();
+        db.prepare(
+          `INSERT INTO media_items (id, title, category, media_type, file_path, url, mime_type, file_size, duration_sec, thumbnail_url, is_favorite, folder, metadata_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          id,
+          title || prompt.slice(0, 48),
+          'Generated AI Media',
+          'image',
+          savedPath,
+          savedUrl,
+          'image/webp',
+          webpBuf.length,
+          0,
+          savedUrl,
+          0,
+          'AI Studio',
+          JSON.stringify({ prompt, aspectRatio: safeAspectRatio, model: provider.model, format: 'webp', workflowSteps }),
+          now
+        );
+
+        res.status(201).json({
+          id,
+          url: savedUrl,
+          title: title || prompt.slice(0, 48),
+          mimeType: 'image/webp',
+          format: 'webp',
+          refinedPrompt: prompt,
+          workflowSteps,
+        });
+        return;
+      } catch (err) {
+        res.status(502).json({
+          error: `Gagal menghubungi Stable Diffusion lokal di ${String(provider.endpoint)}: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        return;
+      }
+    }
+
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'GEMINI_API_KEY belum tersedia di server untuk generasi gambar.',
+        requiresPaidKey: true,
+        error:
+          'GEMINI_API_KEY belum tersedia di server. Silakan pilih kunci API berbayar/manual di AI Studio Settings > Secrets atau atur GEMINI_API_KEY pada .env server.',
       });
       return;
     }
 
+    const selectedModel = model === 'gemini-nano-banana-2.1' ? 'gemini-nano-banana-2.1' : 'gemini-3.1-flash-lite-image';
+
     try {
-      const parts: Array<Record<string, unknown>> = [];
-      if (sourceImageBase64 && typeof sourceImageBase64 === 'string') {
-        const cleanB64 = sourceImageBase64.replace(/^data:image\/\w+;base64,/, '');
-        parts.push({
-          inlineData: {
-            data: cleanB64,
-            mimeType: sourceMimeType || 'image/png',
-          },
+      let finalPrompt = prompt.trim();
+
+      // Workflow Step 1: Google Interactions Prompt Art-Direction Refinement (when creating fresh visual)
+      if (enhancePrompt !== false && !previousInteractionId && !sourceImageBase64) {
+        const promptStep = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          store: false,
+          system_instruction:
+            'Anda adalah Art Director visual gereja modern. Sempurnakan permintaan operator menjadi 1 paragraf prompt visual sinematik berkelas proyektor LED ibadah (rasio ' +
+            safeAspectRatio +
+            '), area tengah/bawah tenang dan cukup gelap untuk keterbacaan lirik putih, pencahayaan lembut, TANPA teks/huruf/angka/watermark apa pun. Balas HANYA teks prompt final.',
+          input: `Permintaan visual operator: ${prompt}`,
+          generation_config: { thinking_level: 'low' },
+        });
+        const refined = promptStep.output_text?.trim();
+        if (refined) {
+          finalPrompt = refined;
+          workflowSteps.push({
+            id: 'wf-prompt',
+            name: 'Workflow Step 1: Penyempurnaan Art Direction',
+            model: 'gemini-4-hydrogen',
+            status: 'completed',
+            detail: refined,
+            interactionId: promptStep.id,
+          });
+        }
+      } else {
+        workflowSteps.push({
+          id: 'wf-prompt',
+          name: 'Workflow Step 1: Prompt Operator Langsung / Iterasi Lanjutan',
+          model: 'direct',
+          status: 'skipped',
+          detail: finalPrompt,
         });
       }
-      parts.push({ text: prompt });
 
-      const response = await ai.models.generateContent({
-        model: model === 'gemini-nano-banana-2.1' ? 'gemini-nano-banana-2.1' : 'gemini-3.1-flash-lite-image',
-        contents: { parts },
-        config: {
-          imageConfig: {
-            aspectRatio: ['16:9', '4:3', '1:1', '9:16', '3:4'].includes(aspectRatio) ? aspectRatio : '16:9',
+      // Workflow Step 2: Google Interactions Image Generation / Multi-Turn Edit
+      const interactionInput: unknown =
+        sourceImageBase64 && typeof sourceImageBase64 === 'string'
+          ? [
+              {
+                type: 'image',
+                data: sourceImageBase64.replace(/^data:image\/\w+;base64,/, ''),
+                mime_type: sourceMimeType || 'image/png',
+              },
+              { type: 'text', text: finalPrompt },
+            ]
+          : finalPrompt;
+
+      const imageInteraction = await ai.interactions.create({
+        model: selectedModel,
+        input: interactionInput as string,
+        previous_interaction_id:
+          typeof previousInteractionId === 'string' && previousInteractionId.trim()
+            ? previousInteractionId.trim()
+            : undefined,
+        store: true,
+        response_modalities: ['image', 'text'],
+        generation_config: {
+          image_config: {
+            aspect_ratio: safeAspectRatio,
+            ...(selectedModel === 'gemini-nano-banana-2.1'
+              ? { image_size: ['1K', '2K', '4K'].includes(String(imageSize)) ? String(imageSize) : '1K' }
+              : {}),
           },
         },
       });
 
-      let savedUrl = '';
-      let savedPath = '';
-      let mime = 'image/png';
-      let byteLength = 0;
+      let rawBase64 = imageInteraction.output_image?.data ?? '';
+      let rawMime = imageInteraction.output_image?.mime_type ?? 'image/png';
+      let modelNote = '';
 
-      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-        if (part.inlineData?.data) {
-          mime = part.inlineData.mimeType ?? 'image/png';
-          const ext = mime.includes('jpeg') ? 'jpg' : 'png';
-          const filename = `ai_bg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
-          savedPath = path.join(generatedDir, filename);
-          const buf = Buffer.from(part.inlineData.data, 'base64');
-          byteLength = buf.length;
-          fs.writeFileSync(savedPath, buf);
-          savedUrl = `/generated/${filename}`;
-          break;
+      for (const step of imageInteraction.steps ?? []) {
+        if (step.type === 'model_output' && Array.isArray(step.content)) {
+          for (const part of step.content) {
+            if (!rawBase64 && part.type === 'image' && part.data) {
+              rawBase64 = part.data;
+              rawMime = part.mime_type || 'image/png';
+            }
+            if (part.type === 'text' && part.text) {
+              modelNote = `${modelNote} ${part.text}`.trim();
+            }
+          }
         }
       }
 
-      if (!savedUrl) {
-        res.status(502).json({ error: 'Model tidak mengembalikan data gambar. Coba perjelas prompt Anda.' });
+      if (!rawBase64) {
+        res.status(502).json({ error: 'Google Workflow AI tidak mengembalikan data gambar. Coba perjelas prompt Anda.' });
         return;
       }
+
+      workflowSteps.push({
+        id: 'wf-image',
+        name: 'Workflow Step 2: Generasi Visual (Google Interactions API)',
+        model: selectedModel,
+        status: 'completed',
+        detail: modelNote || `Generated via Google Interactions API (${safeAspectRatio})`,
+        interactionId: imageInteraction.id,
+      });
+
+      // Workflow Step 3: Deterministic .WEBP Conversion & SQLite Media Persistence
+      const sourceExt = rawMime.includes('jpeg') ? 'jpg' : rawMime.includes('webp') ? 'webp' : 'png';
+      const rawBuf = Buffer.from(rawBase64, 'base64');
+      const webpBuf = await convertImageBufferToWebp(rawBuf, sourceExt);
+      const filename = `ai_bg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.webp`;
+      const savedPath = path.join(generatedDir, filename);
+      fs.writeFileSync(savedPath, webpBuf);
+      const savedUrl = `/generated/${filename}`;
+
+      workflowSteps.push({
+        id: 'wf-webp',
+        name: 'Workflow Step 3: Konversi & Optimasi .WEBP',
+        model: 'libwebp',
+        status: 'completed',
+        detail: `Disimpan sebagai ${filename} (${Math.round(webpBuf.length / 1024)} KB)`,
+      });
 
       const id = `media-ai-${crypto.randomUUID().slice(0, 8)}`;
       const now = new Date().toISOString();
@@ -273,26 +512,52 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
         'image',
         savedPath,
         savedUrl,
-        mime,
-        byteLength,
+        'image/webp',
+        webpBuf.length,
         0,
         savedUrl,
         0,
         'AI Studio',
-        JSON.stringify({ prompt, aspectRatio, model }),
+        JSON.stringify({
+          prompt,
+          refinedPrompt: finalPrompt,
+          aspectRatio: safeAspectRatio,
+          model: selectedModel,
+          format: 'webp',
+          interactionId: imageInteraction.id,
+          previousInteractionId: previousInteractionId || null,
+          workflowSteps,
+        }),
         now
       );
 
-      res.status(201).json({ id, url: savedUrl, title: title || prompt.slice(0, 48) });
+      res.status(201).json({
+        id,
+        url: savedUrl,
+        title: title || prompt.slice(0, 48),
+        mimeType: 'image/webp',
+        format: 'webp',
+        interactionId: imageInteraction.id,
+        refinedPrompt: finalPrompt,
+        workflowSteps,
+      });
     } catch (err) {
-      const { status, message } = formatAiError(err);
-      res.status(status).json({ error: message });
+      const { status, message, requiresPaidKey } = formatAiError(err);
+      res.status(status).json({ error: message, requiresPaidKey });
     }
   });
 
-  // Text-to-Video & Image-to-Video (Gemini Omni Flash via Interactions API)
+  // Text-to-Video, Image-to-Video & Workflow Chaining (Gemini Omni Flash -> Always saves .webm)
   router.post('/generate-video', async (req, res) => {
-    const { prompt, aspectRatio = '16:9', duration = '5s', sourceImageBase64, sourceMimeType, title } = req.body ?? {};
+    const {
+      prompt,
+      aspectRatio = '16:9',
+      duration = '5s',
+      sourceImageBase64,
+      sourceMimeType,
+      previousInteractionId,
+      title,
+    } = req.body ?? {};
     if (!prompt || typeof prompt !== 'string') {
       res.status(400).json({ error: 'Prompt video wajib diisi.' });
       return;
@@ -301,7 +566,9 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'GEMINI_API_KEY belum tersedia di server untuk generasi video.',
+        requiresPaidKey: true,
+        error:
+          'GEMINI_API_KEY belum tersedia di server untuk generasi video. Atur lewat AI Studio Settings > Secrets atau .env server.',
       });
       return;
     }
@@ -322,8 +589,12 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
         {
           model: 'gemini-omni-1.2-flash',
           input: input as string,
+          previous_interaction_id:
+            typeof previousInteractionId === 'string' && previousInteractionId.trim()
+              ? previousInteractionId.trim()
+              : undefined,
           background: false,
-          store: false,
+          store: true,
           stream: false,
           response_format: {
             type: 'video',
@@ -335,16 +606,34 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
         { timeout: 300000 }
       );
 
-      const videoPart = interaction.output_video;
-      if (!videoPart?.data) {
+      let videoData = interaction.output_video?.data ?? '';
+      let videoMime = interaction.output_video?.mime_type ?? 'video/mp4';
+
+      if (!videoData) {
+        for (const step of interaction.steps ?? []) {
+          if (step.type === 'model_output' && Array.isArray(step.content)) {
+            const vidPart = step.content.find((c) => c.type === 'video' && c.data);
+            if (vidPart && 'data' in vidPart && vidPart.data) {
+              videoData = vidPart.data;
+              videoMime = ('mime_type' in vidPart && vidPart.mime_type) || 'video/mp4';
+              break;
+            }
+          }
+        }
+      }
+
+      if (!videoData) {
         res.status(502).json({ error: 'Generasi video belum mengembalikan file video.' });
         return;
       }
 
-      const filename = `ai_vid_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.mp4`;
+      const sourceExt = videoMime.includes('webm') ? 'webm' : 'mp4';
+      const rawBuf = Buffer.from(videoData, 'base64');
+      const webmBuf = await convertVideoBufferToWebm(rawBuf, sourceExt, videoMime);
+
+      const filename = `ai_vid_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.webm`;
       const savedPath = path.join(generatedDir, filename);
-      const buf = Buffer.from(videoPart.data, 'base64');
-      fs.writeFileSync(savedPath, buf);
+      fs.writeFileSync(savedPath, webmBuf);
       const savedUrl = `/generated/${filename}`;
 
       const id = `media-vid-${crypto.randomUUID().slice(0, 8)}`;
@@ -359,20 +648,34 @@ Berikan saran kreatif dalam bahasa Indonesia yang rapi, aplikatif untuk proyekto
         'video',
         savedPath,
         savedUrl,
-        videoPart.mime_type || 'video/mp4',
-        buf.length,
+        'video/webm',
+        webmBuf.length,
         Number.parseInt(duration, 10) || 5,
         '',
         0,
         'AI Video',
-        JSON.stringify({ prompt, aspectRatio, duration }),
+        JSON.stringify({
+          prompt,
+          aspectRatio,
+          duration,
+          format: 'webm',
+          interactionId: interaction.id,
+          previousInteractionId: previousInteractionId || null,
+        }),
         now
       );
 
-      res.status(201).json({ id, url: savedUrl, title: title || prompt.slice(0, 48) });
+      res.status(201).json({
+        id,
+        url: savedUrl,
+        title: title || prompt.slice(0, 48),
+        mimeType: 'video/webm',
+        format: 'webm',
+        interactionId: interaction.id,
+      });
     } catch (err) {
-      const { status, message } = formatAiError(err);
-      res.status(status).json({ error: message });
+      const { status, message, requiresPaidKey } = formatAiError(err);
+      res.status(status).json({ error: message, requiresPaidKey });
     }
   });
 

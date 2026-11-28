@@ -191,9 +191,17 @@ export function EasyWorshipConsole() {
   const [playerShuffle, setPlayerShuffle] = useState(false);
   const playerRef = useRef<HTMLVideoElement | null>(null);
 
-  // AI Creative Studio State
+  // AI Creative Studio State (Google Workflow AI -> .webp & .webm)
   const [aiPrompt, setAiPrompt] = useState('Cahaya keemasan lembut menembus awan di atas perairan tenang, atmosfer ibadah kontemplatif 16:9 tanpa tulisan');
   const [aiDesignTopic, setAiDesignTopic] = useState('Kasih Setia Tuhan di Tengah Badai');
+  const [aiImgModel, setAiImgModel] = useState<'gemini-3.1-flash-lite-image' | 'gemini-nano-banana-2.1'>('gemini-3.1-flash-lite-image');
+  const [aiEnhancePrompt, setAiEnhancePrompt] = useState(true);
+  const [aiLastImgUrl, setAiLastImgUrl] = useState<string | null>(null);
+  const [aiLastInteractionId, setAiLastInteractionId] = useState<string | null>(null);
+  const [aiLastVidUrl, setAiLastVidUrl] = useState<string | null>(null);
+  const [aiWorkflowSteps, setAiWorkflowSteps] = useState<
+    Array<{ id: string; name: string; model: string; status: string; detail: string }>
+  >([]);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiDesignResult, setAiDesignResult] = useState<{
     themeTitle: string;
@@ -714,16 +722,46 @@ export function EasyWorshipConsole() {
     notify('Fade Out Audio aktif — video tetap berjalan halus.');
   };
 
-  // AI Studio Quick Actions inside Dock
+  // AI Studio Quick Actions inside Dock (Google Workflow AI -> .webp / .webm)
   const handleAiGenerateBackground = async () => {
     setAiBusy(true);
     try {
-      const res = await api.generateAiImage({ prompt: aiPrompt, aspectRatio: '16:9', title: 'AI Worship BG' });
+      const res = await api.generateAiImage({
+        prompt: aiPrompt,
+        aspectRatio: '16:9',
+        model: aiImgModel,
+        enhancePrompt: aiEnhancePrompt,
+        title: 'AI Worship BG (.webp)',
+      });
+      setAiLastImgUrl(res.url);
+      setAiLastInteractionId(res.interactionId ?? null);
+      setAiWorkflowSteps(res.workflowSteps ?? []);
       await loadMedia();
       applyBackground(res.url, 'image', 'preview');
-      notify('Background AI selesai dibuat, disimpan ke Library & dipasang di Preview!');
+      notify('Background AI (.webp) dibuat lewat Google Workflow AI & dipasang di Preview!');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal membuat gambar AI');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleAiGenerateVideo = async () => {
+    setAiBusy(true);
+    try {
+      const res = await api.generateAiVideo({
+        prompt: aiPrompt,
+        aspectRatio: '16:9',
+        duration: '5s',
+        previousInteractionId: aiLastInteractionId ?? undefined,
+        title: 'AI Motion BG (.webm)',
+      });
+      setAiLastVidUrl(res.url);
+      await loadMedia();
+      applyBackground(res.url, 'video', 'preview');
+      notify('Motion Video AI (.webm) selesai dibuat & dipasang di Preview!');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal membuat video AI (.webm)');
     } finally {
       setAiBusy(false);
     }
@@ -1957,18 +1995,44 @@ export function EasyWorshipConsole() {
         {activeTab === 'ai' && (
           <div className="p-3 grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
             <div className="lg:col-span-6 space-y-2">
-              <p className="font-semibold text-white flex items-center gap-1.5">
-                <Wand2 className="h-3.5 w-3.5 text-cyan-400" /> AI Generator Background Ibadah (16:9)
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-white flex items-center gap-1.5">
+                  <Wand2 className="h-3.5 w-3.5 text-cyan-400" /> Google Workflow AI (.WEBP Gambar &amp; .WEBM Video)
+                </p>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={aiImgModel}
+                    onChange={(e) =>
+                      setAiImgModel(e.target.value as 'gemini-3.1-flash-lite-image' | 'gemini-nano-banana-2.1')
+                    }
+                    className="h-7 rounded-md border border-slate-700 bg-[#0E111A] px-2 text-[11px] text-slate-200"
+                  >
+                    <option value="gemini-3.1-flash-lite-image">3.1 Flash Image</option>
+                    <option value="gemini-nano-banana-2.1">Nano Banana 2.1</option>
+                  </select>
+                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={aiEnhancePrompt}
+                      onChange={(e) => setAiEnhancePrompt(e.target.checked)}
+                      className="accent-violet-500"
+                    />
+                    Workflow Prompt
+                  </label>
+                </div>
+              </div>
               <Textarea
                 value={aiPrompt}
                 onChange={(e) => setAiPrompt(e.target.value)}
                 rows={2}
                 className="text-xs"
               />
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-1.5">
                 <Button size="sm" disabled={aiBusy} onClick={() => void handleAiGenerateBackground()}>
-                  <Sparkles className="h-3.5 w-3.5" /> {aiBusy ? 'Memproses...' : 'Buat Background 16:9'}
+                  <Sparkles className="h-3.5 w-3.5" /> {aiBusy ? 'Memproses...' : 'Buat Gambar (.WEBP)'}
+                </Button>
+                <Button size="sm" variant="live" disabled={aiBusy} onClick={() => void handleAiGenerateVideo()}>
+                  <Video className="h-3.5 w-3.5" /> {aiLastInteractionId ? 'Animasikan (.WEBM)' : 'Buat Video (.WEBM)'}
                 </Button>
                 <Button size="sm" variant="secondary" disabled={aiBusy} onClick={() => void handleAiDesign()}>
                   AI Ide Desain
@@ -1985,7 +2049,26 @@ export function EasyWorshipConsole() {
               />
             </div>
 
-            <div className="lg:col-span-6 rounded-xl border border-slate-800 bg-[#0B0D14] p-3 max-h-[200px] overflow-y-auto space-y-2">
+            <div className="lg:col-span-6 rounded-xl border border-slate-800 bg-[#0B0D14] p-3 max-h-[210px] overflow-y-auto space-y-2">
+              {aiLastVidUrl && (
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold text-cyan-300">Hasil Video Motion (.WEBM):</p>
+                  <video src={aiLastVidUrl} controls loop muted className="w-full max-h-28 rounded bg-black object-cover" />
+                </div>
+              )}
+              {aiLastImgUrl && (
+                <div className="flex items-center gap-2.5 rounded-lg border border-slate-800 bg-black/40 p-2">
+                  <img src={aiLastImgUrl} alt="AI WebP" className="w-24 aspect-video rounded object-cover" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-[11px] font-semibold text-emerald-400">Output .WEBP Siap (Interactions API)</p>
+                    {aiWorkflowSteps.map((st) => (
+                      <p key={st.id} className="text-[10px] text-slate-400 truncate">
+                        • {st.name}: {st.detail}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              )}
               {aiDesignResult && (
                 <div className="space-y-1">
                   <p className="font-bold text-cyan-300">{aiDesignResult.themeTitle}</p>
@@ -2006,9 +2089,9 @@ export function EasyWorshipConsole() {
                   </p>
                 </div>
               )}
-              {!aiDesignResult && !aiWorshipResult && (
+              {!aiLastImgUrl && !aiLastVidUrl && !aiDesignResult && !aiWorshipResult && (
                 <p className="text-slate-500">
-                  Hasil Google AI Design &amp; Asisten Ibadah muncul di sini. Seluruh kutipan ayat selalu diverifikasi langsung terhadap database SQLite lokal.
+                  Google AI Workflow (Interactions API) menghasilkan gambar .WEBP dan motion video .WEBM otomatis ke Media Library. Seluruh kutipan ayat diverifikasi langsung terhadap database SQLite lokal.
                 </p>
               )}
             </div>

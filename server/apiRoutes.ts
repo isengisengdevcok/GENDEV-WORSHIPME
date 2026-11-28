@@ -5,6 +5,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { PresentationHub } from './realtime.js';
+import { resolveGeminiApiKey } from './aiRoutes.js';
 import { DEFAULT_SETTINGS, hashToken } from './db.js';
 import { generateSlidesFromLyrics } from '../src/utils/dynamicLyrics.js';
 import {
@@ -52,7 +53,7 @@ export function createApiRouter(db: DatabaseSync, hub: PresentationHub): express
       status: 'ok',
       offlineReady: true,
       counts: { songCount, verseCount, mediaCount, serviceCount },
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+      geminiConfigured: Boolean(resolveGeminiApiKey()),
     });
   });
 
