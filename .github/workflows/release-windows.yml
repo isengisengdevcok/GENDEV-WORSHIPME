@@ -78,12 +78,8 @@ jobs:
           }
 
       - name: Build Tauri 2 Windows NSIS & MSI bundles
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tauriScript: npm run tauri
-          args: --target x86_64-pc-windows-msvc
+        shell: pwsh
+        run: npx --no-install tauri build --target x86_64-pc-windows-msvc
 
       - name: Upload Windows Installer Artifacts
         uses: actions/upload-artifact@v4
@@ -93,11 +89,13 @@ jobs:
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
             src-tauri/target/x86_64-pc-windows-msvc/release/gendev-worshipme.exe
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Publish Draft GitHub Release (on v* tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           draft: true
           generate_release_notes: true

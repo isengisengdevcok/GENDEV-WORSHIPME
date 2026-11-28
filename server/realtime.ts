@@ -143,7 +143,7 @@ export function createPresentationHub(httpServer: HttpServer, db: DatabaseSync):
   });
 
   // Server-side 1s tick for Stage Countdown & Service Timer so all connected displays stay in sync
-  setInterval(() => {
+  const stageTickTimer = setInterval(() => {
     let changed = false;
     if (stageState.countdownRunning && stageState.countdownSeconds > 0) {
       stageState = { ...stageState, countdownSeconds: stageState.countdownSeconds - 1 };
@@ -160,6 +160,10 @@ export function createPresentationHub(httpServer: HttpServer, db: DatabaseSync):
       broadcast('stage:update', stageState);
     }
   }, 1000);
+
+  httpServer.on('close', () => {
+    clearInterval(stageTickTimer);
+  });
 
   const verifyRemoteToken = (authHeader?: string): boolean => {
     if (!authHeader || !authHeader.startsWith('Bearer ')) return false;

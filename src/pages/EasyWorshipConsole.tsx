@@ -98,6 +98,7 @@ export function EasyWorshipConsole() {
     liveState,
     takePreviewToLive,
     sendItemDirectlyToLive,
+    nextScheduleItemToLive,
     updateLive,
     nextLiveSlide,
     prevLiveSlide,
@@ -110,6 +111,24 @@ export function EasyWorshipConsole() {
     fadeOutLiveAudio,
     notify,
   } = useWorshipStore();
+
+  const getSectionBadgeColor = (sectionType?: string) => {
+    switch (sectionType) {
+      case 'chorus':
+        return 'border-l-emerald-400 text-emerald-300';
+      case 'bridge':
+        return 'border-l-amber-400 text-amber-300';
+      case 'pre-chorus':
+        return 'border-l-violet-400 text-violet-300';
+      case 'scripture':
+        return 'border-l-cyan-400 text-cyan-300';
+      case 'announcement':
+      case 'sermon':
+        return 'border-l-rose-400 text-rose-300';
+      default:
+        return 'border-l-sky-400 text-sky-300';
+    }
+  };
 
   const [activeTab, setActiveTab] = useState<ResourceTab>('songs');
   const [inlineEditMode, setInlineEditMode] = useState(false);
@@ -682,7 +701,7 @@ export function EasyWorshipConsole() {
     reader.readAsDataURL(file);
   };
 
-  const applyBackground = (url: string, bgType: 'image' | 'video', target: 'preview' | 'live') => {
+  const applyBackground = (url: string, bgType: 'image' | 'video', target: 'preview' | 'live' | 'all') => {
     if (target === 'preview') {
       setPreviewState((prev) =>
         prev.item
@@ -693,14 +712,57 @@ export function EasyWorshipConsole() {
           : prev
       );
       notify('Background diterapkan ke Preview.');
-    } else if (liveState.item) {
+    } else if (target === 'live' && liveState.item) {
       void updateLive({
         item: { ...liveState.item, backgroundUrl: url, backgroundType: bgType },
         activeMediaUrl: null,
         activeMediaType: null,
       });
       notify('Background diterapkan ke Live Display.');
+    } else if (target === 'all') {
+      const updatedPlaylist = playlist.map((item) => ({
+        ...item,
+        backgroundUrl: url,
+        backgroundType: bgType,
+      }));
+      void setPlaylistAndSync(updatedPlaylist);
+      setPreviewState((prev) =>
+        prev.item ? { ...prev, item: { ...prev.item, backgroundUrl: url, backgroundType: bgType } } : prev
+      );
+      notify(`Background diterapkan ke seluruh ${updatedPlaylist.length} item Schedule.`);
     }
+  };
+
+  const handleSaveScheduleToService = async () => {
+    if (playlist.length === 0) {
+      notify('Schedule masih kosong untuk disimpan.');
+      return;
+    }
+    const items = playlist.map((pl, idx) => ({
+      id: `srv-saved-${idx + 1}`,
+      orderType: (pl.type === 'song' ? 'worship' : pl.type === 'bible' ? 'bible' : 'announcement') as
+        | 'worship'
+        | 'bible'
+        | 'announcement',
+      title: pl.title,
+      durationMin: 5,
+      songId: pl.sourceId,
+      bibleRef: pl.type === 'bible' ? pl.subtitle : undefined,
+      contentText: pl.slides.map((s) => `[${s.label}]\n${s.text}`).join('\n\n'),
+      notes: pl.operatorNotes,
+      backgroundUrl: pl.backgroundUrl,
+    }));
+    const created = await api.createService({
+      title: `Schedule Ibadah (${new Date().toLocaleDateString('id-ID')})`,
+      theme: playlist[0]?.title || 'Ibadah Raya',
+      serviceDate: new Date().toISOString().slice(0, 10),
+      isTemplate: false,
+      items,
+    });
+    const refreshed = await api.getServices();
+    setServices(refreshed);
+    setSelectedServiceId(created.id);
+    notify('Schedule saat ini tersimpan ke Worship Planner SQLite!');
   };
 
   const activeTrack = playerQueue[playerIdx] ?? null;
@@ -898,6 +960,13 @@ export function EasyWorshipConsole() {
             </div>
             <div className="flex items-center gap-1">
               <button
+                onClick={() => void handleSaveScheduleToService()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-700 text-slate-300 hover:bg-slate-800"
+                title="Simpan Schedule ini ke Worship Planner SQLite"
+              >
+                <Save className="h-3 w-3 text-cyan-400" />
+              </button>
+              <button
                 onClick={() => setAiLiturgyOpen(true)}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-violet-600/20 text-violet-300 border border-violet-500/30 hover:bg-violet-600/30"
                 title="Susun Urutan Ibadah Otomatis dengan Google AI"
@@ -910,6 +979,18 @@ export function EasyWorshipConsole() {
               >
                 <Plus className="h-3 w-3" /> Item
               </button>
+              {playlist.length > 0 && (
+                <button
+                  onClick={() => {
+                    void setPlaylistAndSync([]);
+                    notify('Schedule dibersihkan.');
+                  }}
+                  className="p-1 rounded-md border border-slate-700 text-slate-400 hover:text-rose-400"
+                  title="Kosongkan Schedule"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              )}
             </div>
           </div>
 
@@ -1025,7 +1106,34 @@ export function EasyWorshipConsole() {
                 {previewState.item?.title || 'Belum Dipilih'}
               </span>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={() =>
+                  setPreviewState((p) => ({
+                    ...p,
+                    slideIndex: Math.max(0, p.slideIndex - 1),
+                  }))
+                }
+                className="h-7 px-1.5 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800"
+                title="Slide Preview Sebelumnya"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="text-[10px] font-mono text-slate-400 px-0.5">
+                {previewState.item ? `${previewState.slideIndex + 1}/${previewState.item.slides.length}` : '0/0'}
+              </span>
+              <button
+                onClick={() =>
+                  setPreviewState((p) => ({
+                    ...p,
+                    slideIndex: Math.min((p.item?.slides.length ?? 1) - 1, p.slideIndex + 1),
+                  }))
+                }
+                className="h-7 px-1.5 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800"
+                title="Slide Preview Berikutnya"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
               <button
                 onClick={handleOpenInlineEdit}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border ${
@@ -1095,29 +1203,32 @@ export function EasyWorshipConsole() {
                 />
               </div>
 
-              {/* Preview Slide Cards */}
+              {/* Preview Slide Cards (EasyWorship Section Color-Coded) */}
               <div className="flex-1 overflow-y-auto grid grid-cols-2 gap-1.5 content-start pr-0.5">
-                {(previewState.item?.slides ?? []).map((sl, idx) => (
-                  <button
-                    key={sl.id}
-                    onClick={() => setPreviewState((p) => ({ ...p, slideIndex: idx }))}
-                    onDoubleClick={() => {
-                      if (previewState.item) void sendItemDirectlyToLive(previewState.item, idx);
-                    }}
-                    className={`text-left rounded-lg p-2 border transition-colors ${
-                      previewState.slideIndex === idx
-                        ? 'border-violet-500 bg-violet-950/35'
-                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-600'
-                    }`}
-                  >
-                    <span className="text-[10px] font-semibold text-violet-400 block">
-                      {idx + 1}. {sl.label}
-                    </span>
-                    <span className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-2">
-                      {sl.text}
-                    </span>
-                  </button>
-                ))}
+                {(previewState.item?.slides ?? []).map((sl, idx) => {
+                  const accent = getSectionBadgeColor(sl.sectionType);
+                  return (
+                    <button
+                      key={sl.id}
+                      onClick={() => setPreviewState((p) => ({ ...p, slideIndex: idx }))}
+                      onDoubleClick={() => {
+                        if (previewState.item) void sendItemDirectlyToLive(previewState.item, idx);
+                      }}
+                      className={`text-left rounded-lg p-2 border border-l-[3px] transition-colors ${accent.split(' ')[0]} ${
+                        previewState.slideIndex === idx
+                          ? 'border-violet-500 bg-violet-950/35'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-600'
+                      }`}
+                    >
+                      <span className={`text-[10px] font-semibold block truncate ${accent.split(' ')[1]}`}>
+                        {idx + 1}. {sl.label}
+                      </span>
+                      <span className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-2">
+                        {sl.text}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1153,6 +1264,17 @@ export function EasyWorshipConsole() {
               <Button size="sm" variant="secondary" className="h-7 px-2" onClick={() => void nextLiveSlide()}>
                 <ChevronRight className="h-3.5 w-3.5" />
               </Button>
+              {playlist.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-[11px]"
+                  onClick={() => void nextScheduleItemToLive()}
+                  title="Lompat ke item Schedule berikutnya & antrekan Preview"
+                >
+                  Item Next →
+                </Button>
+              )}
             </div>
           </div>
 
@@ -1175,33 +1297,36 @@ export function EasyWorshipConsole() {
               />
             </div>
 
-            {/* Live Slide Direct Jump Strip */}
+            {/* Live Slide Direct Jump Strip (Color-coded by section) */}
             <div className="flex-1 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5 content-start pr-0.5">
-              {(liveState.item?.slides ?? []).map((sl, idx) => (
-                <button
-                  key={sl.id}
-                  onClick={() =>
-                    void updateLive({
-                      slideIndex: idx,
-                      isBlackScreen: false,
-                      isClearScreen: false,
-                      isEmergencyScreen: false,
-                    })
-                  }
-                  className={`text-left rounded-lg p-1.5 border transition-colors ${
-                    liveState.slideIndex === idx
-                      ? 'border-cyan-400 bg-cyan-950/35'
-                      : 'border-slate-200 dark:border-slate-800 hover:border-slate-600'
-                  }`}
-                >
-                  <span className="text-[10px] font-semibold text-cyan-400 block truncate">
-                    {idx + 1}. {sl.label}
-                  </span>
-                  <span className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-1">
-                    {sl.text}
-                  </span>
-                </button>
-              ))}
+              {(liveState.item?.slides ?? []).map((sl, idx) => {
+                const accent = getSectionBadgeColor(sl.sectionType);
+                return (
+                  <button
+                    key={sl.id}
+                    onClick={() =>
+                      void updateLive({
+                        slideIndex: idx,
+                        isBlackScreen: false,
+                        isClearScreen: false,
+                        isEmergencyScreen: false,
+                      })
+                    }
+                    className={`text-left rounded-lg p-1.5 border border-l-[3px] transition-colors ${accent.split(' ')[0]} ${
+                      liveState.slideIndex === idx
+                        ? 'border-cyan-400 bg-cyan-950/35'
+                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-600'
+                    }`}
+                  >
+                    <span className={`text-[10px] font-semibold block truncate ${accent.split(' ')[1]}`}>
+                      {idx + 1}. {sl.label}
+                    </span>
+                    <span className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-1">
+                      {sl.text}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -1695,6 +1820,13 @@ export function EasyWorshipConsole() {
                             className="rounded border border-cyan-600/40 bg-cyan-950/30 px-1.5 py-0.5 text-[10px] text-cyan-300"
                           >
                             BG Live
+                          </button>
+                          <button
+                            onClick={() => applyBackground(m.url, m.mediaType === 'video' ? 'video' : 'image', 'all')}
+                            className="rounded border border-violet-600/40 bg-violet-950/30 px-1.5 py-0.5 text-[10px] text-violet-300"
+                            title="Terapkan latar ke seluruh item Schedule"
+                          >
+                            BG Semua
                           </button>
                         </>
                       )}

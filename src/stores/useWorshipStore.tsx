@@ -118,6 +118,7 @@ interface WorshipContextValue {
   liveState: LiveState;
   takePreviewToLive: () => Promise<void>;
   sendItemDirectlyToLive: (item: PlaylistItem, slideIndex?: number) => Promise<void>;
+  nextScheduleItemToLive: () => Promise<void>;
   updateLive: (patch: Partial<LiveState>) => Promise<void>;
   nextLiveSlide: () => Promise<void>;
   prevLiveSlide: () => Promise<void>;
@@ -357,6 +358,9 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
       slideIndex: previewState.slideIndex,
       progressiveStep: previewState.progressiveStep,
       typography: previewState.typography,
+      activeMediaUrl: null,
+      activeMediaType: null,
+      mediaIsPlaying: false,
       isBlackScreen: false,
       isClearScreen: false,
       isEmergencyScreen: false,
@@ -370,6 +374,9 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
         item,
         slideIndex,
         progressiveStep: 0,
+        activeMediaUrl: null,
+        activeMediaType: null,
+        mediaIsPlaying: false,
         isBlackScreen: false,
         isClearScreen: false,
         isEmergencyScreen: false,
@@ -378,6 +385,23 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     },
     [notify, updateLive]
   );
+
+  const nextScheduleItemToLive = useCallback(async () => {
+    if (playlist.length === 0) {
+      notify('Schedule kosong.');
+      return;
+    }
+    const currentIdx = liveState.item ? playlist.findIndex((p) => p.id === liveState.item?.id) : -1;
+    const nextIdx = currentIdx >= 0 ? Math.min(playlist.length - 1, currentIdx + 1) : 0;
+    const targetItem = playlist[nextIdx];
+    if (!targetItem) return;
+    await sendItemDirectlyToLive(targetItem, 0);
+    // Classic EasyWorship behavior: queue the following item into Preview
+    const upcoming = playlist[nextIdx + 1];
+    if (upcoming) {
+      sendPlaylistItemToPreview(upcoming, 0);
+    }
+  }, [liveState.item, notify, playlist, sendItemDirectlyToLive, sendPlaylistItemToPreview]);
 
   const nextLiveSlide = useCallback(async () => {
     const slides = liveState.item?.slides ?? [];
@@ -511,6 +535,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
         liveState,
         takePreviewToLive,
         sendItemDirectlyToLive,
+        nextScheduleItemToLive,
         updateLive,
         nextLiveSlide,
         prevLiveSlide,
