@@ -120,7 +120,14 @@ export function SlideCanvas({
       computeDynamicLayout(
         displayText,
         isProgressiveDualLine
-          ? { ...typography, maxFontSize: Math.min(typography.maxFontSize, 96) }
+          ? {
+              ...typography,
+              maxFontSize: typography.manualFontSize
+                ? typography.manualFontSize
+                : Math.max(typography.maxFontSize, 116),
+              minFontSize: Math.max(typography.minFontSize, 46),
+              safeAreaPaddingPct: Math.min(typography.safeAreaPaddingPct ?? 8, 6),
+            }
           : typography,
         1920,
         1080
@@ -130,12 +137,14 @@ export function SlideCanvas({
 
   const previewLineLayout = useMemo(() => {
     if (!isProgressiveDualLine || !progressivePair.previewLine) return null;
+    const targetNextMax = Math.max(44, Math.min(76, Math.round(layout.fontSize * 0.64)));
     return computeDynamicLayout(
       progressivePair.previewLine,
       {
         ...typography,
-        maxFontSize: Math.max(typography.minFontSize, Math.round(layout.fontSize * 0.68)),
-        minFontSize: Math.max(24, Math.round(typography.minFontSize * 0.72)),
+        maxFontSize: targetNextMax,
+        minFontSize: Math.max(32, Math.round(targetNextMax * 0.68)),
+        safeAreaPaddingPct: Math.min(typography.safeAreaPaddingPct ?? 8, 6),
         manualFontSize: null,
       },
       1920,
@@ -143,11 +152,13 @@ export function SlideCanvas({
     );
   }, [isProgressiveDualLine, progressivePair.previewLine, typography, layout.fontSize]);
 
-  const scaledFontPx = Math.max(10, Math.round(layout.fontSize * scale));
+  const scaledFontPx = Math.max(11, Math.round(layout.fontSize * scale));
   const scaledPreviewPx = previewLineLayout
     ? Math.max(9, Math.round(previewLineLayout.fontSize * scale))
-    : Math.max(9, Math.round(scaledFontPx * 0.66));
-  const safePadPct = typography.safeAreaPaddingPct ?? 8;
+    : Math.max(9, Math.round(scaledFontPx * 0.64));
+  const safePadPct = isProgressiveDualLine
+    ? Math.min(typography.safeAreaPaddingPct ?? 8, 6)
+    : typography.safeAreaPaddingPct ?? 8;
 
   const justifyContent =
     typography.verticalAlign === 'top'
@@ -157,8 +168,6 @@ export function SlideCanvas({
       : 'center';
 
   const textAlign = typography.textAlign || 'center';
-  const dividerMarginClass =
-    textAlign === 'left' ? 'mr-auto' : textAlign === 'right' ? 'ml-auto' : 'mx-auto';
 
   const transitionClass =
     typography.transition === 'fade'
@@ -179,7 +188,10 @@ export function SlideCanvas({
   }
 
   const textShadowStyle = typography.textShadow
-    ? `0 ${Math.max(2, Math.round(4 * scale))}px ${Math.max(6, Math.round(18 * scale))}px rgba(0,0,0,0.9)`
+    ? `0 ${Math.max(2, Math.round(5 * scale))}px ${Math.max(8, Math.round(24 * scale))}px rgba(0,0,0,0.95), 0 ${Math.max(1, Math.round(2 * scale))}px ${Math.max(3, Math.round(8 * scale))}px rgba(0,0,0,0.88)`
+    : 'none';
+  const previewShadowStyle = typography.textShadow
+    ? `0 ${Math.max(1, Math.round(3 * scale))}px ${Math.max(6, Math.round(16 * scale))}px rgba(0,0,0,0.88)`
     : 'none';
   const textOutlineStyle = typography.textOutline
     ? `${Math.max(1, Math.round(2 * scale))}px ${typography.outlineColor}`
@@ -257,15 +269,22 @@ export function SlideCanvas({
           }}
         >
           {isProgressiveDualLine ? (
-            /* SINGLE-CONTAINER PROGRESSIVE LYRICS DISPLAY (DUAL-LINE PREVIEW) */
+            /* FRAMELESS MODERN SINGLE-CONTAINER PROGRESSIVE LYRICS DISPLAY (DUAL-LINE PREVIEW) */
             <div
-              className="w-full rounded-2xl border border-white/12 backdrop-blur-[2px] transition-all duration-300 ease-out"
+              className="w-full mx-auto flex flex-col justify-center transition-all duration-300 ease-out"
               style={{
-                backgroundColor: `rgba(6, 9, 18, ${Math.max(0.32, typography.textBackgroundOpacity || 0)})`,
-                padding: `${Math.max(8, Math.round(32 * scale))}px ${Math.max(12, Math.round(44 * scale))}px`,
+                backgroundColor:
+                  typography.textBackgroundOpacity > 0
+                    ? `rgba(0, 0, 0, ${typography.textBackgroundOpacity})`
+                    : 'transparent',
+                borderRadius: typography.textBackgroundOpacity > 0 ? `${Math.max(8, Math.round(20 * scale))}px` : undefined,
+                padding:
+                  typography.textBackgroundOpacity > 0
+                    ? `${Math.max(6, Math.round(24 * scale))}px ${Math.max(10, Math.round(36 * scale))}px`
+                    : '0',
               }}
             >
-              {/* Primary Active Lyric Line */}
+              {/* Primary Active Lyric Line — Huge, Crisp, Center-Focused for Far-Back Legibility */}
               <div
                 key={`prog-active-${slide.id}-${progressivePair.activeLine}`}
                 className={`${transitionClass}`}
@@ -273,10 +292,10 @@ export function SlideCanvas({
                 {layout.lines.map((line, i) => (
                   <p
                     key={i}
-                    className="leading-[1.2] whitespace-pre-wrap break-words tracking-tight"
+                    className="leading-[1.15] whitespace-pre-wrap break-words tracking-[-0.01em]"
                     style={{
                       fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
-                      fontWeight: typography.fontWeight,
+                      fontWeight: Math.max(typography.fontWeight, 700),
                       fontSize: `${scaledFontPx}px`,
                       color: typography.textColor,
                       textShadow: textShadowStyle,
@@ -288,49 +307,41 @@ export function SlideCanvas({
                 ))}
               </div>
 
-              {/* Dual-Line Preview: Upcoming Next Line Inside the Same Container */}
+              {/* Dual-Line Preview — Clean Frameless Upcoming Line Directly Below */}
               {progressivePair.previewLine && (
-                <>
-                  <div
-                    className={`${dividerMarginClass} bg-white/20`}
-                    style={{
-                      width: `${Math.max(24, Math.round(110 * scale))}px`,
-                      height: `${Math.max(1, Math.round(2 * scale))}px`,
-                      marginTop: `${Math.max(5, Math.round(22 * scale))}px`,
-                      marginBottom: `${Math.max(5, Math.round(18 * scale))}px`,
-                    }}
-                  />
-                  <div
-                    key={`prog-next-${slide.id}-${progressivePair.previewLine}`}
-                    className="transition-opacity duration-300 ease-out"
-                  >
-                    {(previewLineLayout?.lines ?? [progressivePair.previewLine]).map((nextLn, i) => (
-                      <p
-                        key={i}
-                        className="leading-[1.26] whitespace-pre-wrap break-words"
-                        style={{
-                          fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
-                          fontWeight: Math.max(400, typography.fontWeight - 200),
-                          fontSize: `${scaledPreviewPx}px`,
-                          color: typography.textColor,
-                          opacity: 0.56,
-                          textShadow: textShadowStyle,
-                        }}
-                      >
-                        {nextLn}
-                      </p>
-                    ))}
-                  </div>
-                </>
+                <div
+                  key={`prog-next-${slide.id}-${progressivePair.previewLine}`}
+                  className="transition-opacity duration-300 ease-out"
+                  style={{
+                    marginTop: `${Math.max(6, Math.round(26 * scale))}px`,
+                  }}
+                >
+                  {(previewLineLayout?.lines ?? [progressivePair.previewLine]).map((nextLn, i) => (
+                    <p
+                      key={i}
+                      className="leading-[1.24] whitespace-pre-wrap break-words"
+                      style={{
+                        fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
+                        fontWeight: Math.max(500, typography.fontWeight - 200),
+                        fontSize: `${scaledPreviewPx}px`,
+                        color: typography.textColor,
+                        opacity: 0.62,
+                        textShadow: previewShadowStyle,
+                      }}
+                    >
+                      {nextLn}
+                    </p>
+                  ))}
+                </div>
               )}
 
               {slide.reference && (
                 <p
                   className="font-medium text-amber-200/95 tracking-wide"
                   style={{
-                    marginTop: `${Math.max(6, Math.round(18 * scale))}px`,
-                    fontSize: `${Math.max(9, Math.round(30 * scale))}px`,
-                    textShadow: '0 2px 10px rgba(0,0,0,0.9)',
+                    marginTop: `${Math.max(6, Math.round(20 * scale))}px`,
+                    fontSize: `${Math.max(9, Math.round(32 * scale))}px`,
+                    textShadow: '0 2px 12px rgba(0,0,0,0.92)',
                   }}
                 >
                   {slide.reference}
