@@ -16,24 +16,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
-          package-manager-cache: false
 
       - name: Install FFmpeg for media transcoding tests
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - name: Install npm dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+        run: npm install --no-audit --no-fund
 
       - name: TypeScript typecheck
         run: npm run lint
@@ -51,13 +45,12 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
-          package-manager-cache: false
 
       - name: Setup Rust stable toolchain (MSVC)
         uses: dtolnay/rust-toolchain@stable
@@ -68,21 +61,39 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
-          shared-key: tauri-windows-msvc
+          shared-key: tauri-windows-msvc-v2
           cache-on-failure: true
+
+      - name: Exclude workspace from Windows Defender scanning
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE -ErrorAction Stop
+          } catch {
+            Write-Host "Skipping Defender exclusion: $($_.Exception.Message)"
+          }
 
       - name: Install npm dependencies (Windows native bindings)
         shell: pwsh
         run: |
-          # Remove Linux-generated lockfile so npm resolves win32-x64-msvc optional bindings
-          # (avoids npm/cli#4828 where @tauri-apps/cli-win32-x64-msvc is skipped by npm ci)
           Remove-Item -Force -ErrorAction SilentlyContinue package-lock.json
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue node_modules
           npm install --no-audit --no-fund --include=optional
+          if (-not (Test-Path "node_modules/@tauri-apps/cli-win32-x64-msvc")) {
+            $cliVersion = (node -p "require('./node_modules/@tauri-apps/cli/package.json').version").Trim()
+            Write-Host "Installing @tauri-apps/cli-win32-x64-msvc@$cliVersion explicitly..."
+            npm install --no-save --no-audit --no-fund "@tauri-apps/cli-win32-x64-msvc@$cliVersion"
+          }
           npx --no-install tauri --version
 
-      - name: Build Tauri 2 Windows NSIS & MSI bundles
+      - name: Build Tauri 2 Windows NSIS Installer (.exe)
         shell: pwsh
-        run: npx --no-install tauri build --target x86_64-pc-windows-msvc
+        run: |
+          npx --no-install tauri build --target x86_64-pc-windows-msvc --bundles nsis
+          Write-Host "Built NSIS installers:"
+          Get-ChildItem -Path "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe"
+          Write-Host "Built standalone executable:"
+          Get-ChildItem -Path "src-tauri/target/x86_64-pc-windows-msvc/release/gendev-worshipme.exe"
 
       - name: Upload Windows Installer Artifacts
         uses: actions/upload-artifact@v4
@@ -90,7 +101,6 @@ jobs:
           name: gendev-worshipme-windows-x64
           path: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
-            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
             src-tauri/target/x86_64-pc-windows-msvc/release/gendev-worshipme.exe
           if-no-files-found: error
 
@@ -104,9 +114,9 @@ jobs:
           prerelease: false
           make_latest: 'true'
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
-            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
             src-tauri/target/x86_64-pc-windows-msvc/release/gendev-worshipme.exe
 
       - name: Publish Windows Release (on main push or manual dispatch)
@@ -116,14 +126,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: windows-preview
-          name: GENDEV WORSHIPME — Windows Desktop (.exe & .msi)
+          name: GENDEV WORSHIPME — Windows Desktop (.exe)
           body: |
-            Build otomatis terbaru dari branch `main` untuk aplikasi desktop Windows (EasyWorship Console + Alkitab TB 66 Kitab + AI Lirik Online & Google AI).
-            Unduh file installer `*-setup.exe`, `*.msi`, atau executable langsung `gendev-worshipme.exe` pada bagian **Assets** di bawah ini.
+            Build otomatis terbaru dari branch `main` untuk aplikasi desktop Windows (EasyWorship Console + Alkitab TB 66 Kitab + Chatbot AI Lirik & Ayat).
+            Unduh file installer `*-setup.exe` atau executable langsung `gendev-worshipme.exe` pada bagian **Assets** di bawah ini.
           draft: false
           prerelease: false
           make_latest: 'true'
+          fail_on_unmatched_files: true
           files: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
-            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
             src-tauri/target/x86_64-pc-windows-msvc/release/gendev-worshipme.exe
