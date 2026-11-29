@@ -289,6 +289,173 @@ export async function ensureChapterCachedFromAlkitabApi(
 }
 
 /**
+ * Downloads and caches a chapter range (e.g. Yohanes Pasal 1-10) in parallel batches
+ * so multi-chapter searches hydrate cleanly into SQLite without hammering alkitab.mobi.
+ */
+export async function ensureChaptersCachedFromAlkitabApi(
+  db: DatabaseSync,
+  versionId: string,
+  bookName: string,
+  chapterStart: number,
+  chapterEnd: number
+): Promise<number> {
+  const meta = findBibleBook(bookName);
+  if (!meta) return 0;
+
+  const start = Math.max(1, Math.min(meta.chapters, Math.min(chapterStart, chapterEnd)));
+  // Cap single on-demand hydration to 25 chapters (enough for Yohanes 1-21 or Yohanes 1-10)
+  const end = Math.min(meta.chapters, Math.max(chapterStart, chapterEnd), start + 24);
+
+  let syncedCount = 0;
+  const batchSize = 5;
+  for (let ch = start; ch <= end; ch += batchSize) {
+    const batch: number[] = [];
+    for (let k = ch; k < ch + batchSize && k <= end; k++) {
+      batch.push(k);
+    }
+    const results = await Promise.all(
+      batch.map((chapterNum) => ensureChapterCachedFromAlkitabApi(db, versionId, meta.nameId, chapterNum))
+    );
+    syncedCount += results.filter(Boolean).length;
+  }
+  return syncedCount;
+}
+
+export interface ResolvedBibleVerseRow {
+  id: number;
+  version_id: string;
+  version_code: string;
+  testament: string;
+  book_number: number;
+  book_name: string;
+  chapter: number;
+  verse: number;
+  text: string;
+}
+
+/**
+ * Unified resolver for ANY structured Bible reference (single verse, verse range,
+ * single chapter, chapter range like "Yohanes pasal 1-10", or cross-chapter range like "Yohanes 1:1-2:5").
+ * Used consistently by manual search, voice search, AI Alkitab, and AI Cepat.
+ */
+export async function resolveBibleReferenceFromDbOrApi(
+  db: DatabaseSync,
+  parsedRef: {
+    bookName?: string;
+    chapter?: number;
+    chapterEnd?: number;
+    verse?: number;
+    verseEnd?: number;
+  },
+  versionId = 'tb-id'
+): Promise<{ rows: ResolvedBibleVerseRow[]; chaptersHydrated: number }> {
+  if (!parsedRef.bookName || !parsedRef.chapter) {
+    return { rows: [], chaptersHydrated: 0 };
+  }
+
+  const meta = findBibleBook(parsedRef.bookName);
+  const bookName = meta?.nameId ?? parsedRef.bookName;
+  const chStart = Math.max(1, meta ? Math.min(meta.chapters, parsedRef.chapter) : parsedRef.chapter);
+  const chEnd = parsedRef.chapterEnd
+    ? Math.max(chStart, meta ? Math.min(meta.chapters, parsedRef.chapterEnd) : parsedRef.chapterEnd)
+    : chStart;
+  const vStart = parsedRef.verse;
+  const vEnd = parsedRef.verseEnd;
+  const safeVersion = versionId || '';
+  const hydrationVersion = versionId || 'tb-id';
+
+  const queryLocal = (): ResolvedBibleVerseRow[] => {
+    // 1. Cross-chapter verse range (e.g. Yohanes 1:1 - 2:5)
+    if (chEnd > chStart && vStart && vEnd) {
+      return db
+        .prepare(
+          `SELECT bv.*, ver.code as version_code FROM bible_verses bv
+           JOIN bible_versions ver ON bv.version_id = ver.id
+           WHERE (? = '' OR bv.version_id = ?)
+             AND bv.book_name = ?
+             AND (
+               (bv.chapter = ? AND bv.verse >= ?)
+               OR (bv.chapter > ? AND bv.chapter < ?)
+               OR (bv.chapter = ? AND bv.verse <= ?)
+             )
+           ORDER BY bv.chapter ASC, bv.verse ASC`
+        )
+        .all(safeVersion, safeVersion, bookName, chStart, vStart, chStart, chEnd, chEnd, vEnd) as unknown as ResolvedBibleVerseRow[];
+    }
+
+    // 2. Chapter range (e.g. Yohanes pasal 1-10)
+    if (chEnd > chStart) {
+      return db
+        .prepare(
+          `SELECT bv.*, ver.code as version_code FROM bible_verses bv
+           JOIN bible_versions ver ON bv.version_id = ver.id
+           WHERE (? = '' OR bv.version_id = ?)
+             AND bv.book_name = ?
+             AND bv.chapter BETWEEN ? AND ?
+           ORDER BY bv.chapter ASC, bv.verse ASC`
+        )
+        .all(safeVersion, safeVersion, bookName, chStart, chEnd) as unknown as ResolvedBibleVerseRow[];
+    }
+
+    // 3. Same-chapter verse range (e.g. Yohanes 1:1-10, Mazmur 23:1-6)
+    if (vStart && vEnd && vEnd >= vStart) {
+      return db
+        .prepare(
+          `SELECT bv.*, ver.code as version_code FROM bible_verses bv
+           JOIN bible_versions ver ON bv.version_id = ver.id
+           WHERE (? = '' OR bv.version_id = ?)
+             AND bv.book_name = ?
+             AND bv.chapter = ?
+             AND bv.verse BETWEEN ? AND ?
+           ORDER BY bv.chapter ASC, bv.verse ASC`
+        )
+        .all(safeVersion, safeVersion, bookName, chStart, vStart, vEnd) as unknown as ResolvedBibleVerseRow[];
+    }
+
+    // 4. Single verse (e.g. Yohanes 3:16)
+    if (vStart) {
+      return db
+        .prepare(
+          `SELECT bv.*, ver.code as version_code FROM bible_verses bv
+           JOIN bible_versions ver ON bv.version_id = ver.id
+           WHERE (? = '' OR bv.version_id = ?)
+             AND bv.book_name = ?
+             AND bv.chapter = ?
+             AND bv.verse = ?
+           ORDER BY bv.chapter ASC, bv.verse ASC`
+        )
+        .all(safeVersion, safeVersion, bookName, chStart, vStart) as unknown as ResolvedBibleVerseRow[];
+    }
+
+    // 5. Whole single chapter (e.g. Yohanes pasal 3)
+    return db
+      .prepare(
+        `SELECT bv.*, ver.code as version_code FROM bible_verses bv
+         JOIN bible_versions ver ON bv.version_id = ver.id
+         WHERE (? = '' OR bv.version_id = ?)
+           AND bv.book_name = ?
+           AND bv.chapter = ?
+         ORDER BY bv.chapter ASC, bv.verse ASC`
+      )
+      .all(safeVersion, safeVersion, bookName, chStart) as unknown as ResolvedBibleVerseRow[];
+  };
+
+  // Fast path: for single verse or narrow verse range in 1 chapter already present locally, skip network
+  const isSingleChapterVerseQuery = chEnd === chStart && Boolean(vStart);
+  let rows = isSingleChapterVerseQuery ? queryLocal() : [];
+  const expectedCount =
+    isSingleChapterVerseQuery && vStart && vEnd && vEnd >= vStart ? vEnd - vStart + 1 : 1;
+
+  let chaptersHydrated = 0;
+  if (!isSingleChapterVerseQuery || rows.length < expectedCount) {
+    chaptersHydrated = await ensureChaptersCachedFromAlkitabApi(db, hydrationVersion, bookName, chStart, chEnd);
+    rows = queryLocal();
+  }
+
+  return { rows, chaptersHydrated };
+}
+
+/**
  * Downloads and caches all chapters of a single Bible book into SQLite in small polite batches
  * so churches can prepare an entire book offline before Sunday service.
  */

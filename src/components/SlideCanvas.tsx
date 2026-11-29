@@ -216,7 +216,7 @@ export function SlideCanvas({
               return (
                 <p
                   key={i}
-                  className="leading-[1.22] break-normal"
+                  className="leading-[1.22] whitespace-pre-wrap break-words"
                   style={{
                     fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
                     fontWeight: typography.fontWeight,
@@ -229,7 +229,6 @@ export function SlideCanvas({
                     WebkitTextStroke: typography.textOutline
                       ? `${Math.max(1, Math.round(2 * scale))}px ${typography.outlineColor}`
                       : undefined,
-                    wordBreak: 'keep-all',
                   }}
                 >
                   {line}

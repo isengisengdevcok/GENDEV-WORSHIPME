@@ -6,8 +6,9 @@ import dotenv from 'dotenv';
 import type { DatabaseSync } from 'node:sqlite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { convertImageBufferToWebp, convertVideoBufferToWebm } from './mediaTranscoder.js';
-import { ensureChapterCachedFromAlkitabApi } from './alkitabApi.js';
-import { parseIndonesianBibleVoiceQuery } from '../src/utils/bibleEngine.js';
+import { resolveBibleReferenceFromDbOrApi } from './alkitabApi.js';
+import { formatParsedBibleRef, parseIndonesianBibleVoiceQuery } from '../src/utils/bibleEngine.js';
+import { deduplicateSongLyrics } from '../src/utils/dynamicLyrics.js';
 
 // Free-tier Google AI models (zero paid key required)
 const FREE_TEXT_MODEL = 'gemini-4-hydrogen';
@@ -18,18 +19,21 @@ export function resolveGeminiApiKey(): string | null {
   if (envKey && envKey !== 'MY_GEMINI_API_KEY') {
     return envKey;
   }
-  try {
-    const envPath = path.resolve(process.cwd(), '.env');
-    if (fs.existsSync(envPath)) {
-      const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf-8'));
-      const fileKey = parsed.GEMINI_API_KEY?.trim();
-      if (fileKey && fileKey !== 'MY_GEMINI_API_KEY') {
-        process.env.GEMINI_API_KEY = fileKey;
-        return fileKey;
+  const candidateFiles = ['.env.local', '.env'];
+  for (const filename of candidateFiles) {
+    try {
+      const envPath = path.resolve(process.cwd(), filename);
+      if (fs.existsSync(envPath)) {
+        const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf-8'));
+        const fileKey = parsed.GEMINI_API_KEY?.trim();
+        if (fileKey && fileKey !== 'MY_GEMINI_API_KEY') {
+          process.env.GEMINI_API_KEY = fileKey;
+          return fileKey;
+        }
       }
+    } catch {
+      // Ignore local env file read failures
     }
-  } catch {
-    // Ignore local .env read failures
   }
   return null;
 }
@@ -446,39 +450,8 @@ Pilih motif terbaik dari: "light_rays", "aurora_waves", "starlight_sanctuary", "
     const resolveRefFromDbOrApi = async (refStr: string) => {
       const parsedRef = parseIndonesianBibleVoiceQuery(refStr);
       if (parsedRef.intent !== 'reference' || !parsedRef.bookName || !parsedRef.chapter) return [];
-      await ensureChapterCachedFromAlkitabApi(db, 'tb-id', parsedRef.bookName, parsedRef.chapter);
-      if (parsedRef.verse && parsedRef.verseEnd && parsedRef.verseEnd >= parsedRef.verse) {
-        return db
-          .prepare(
-            `SELECT bv.book_name, bv.chapter, bv.verse, bv.text, ver.code as version_code
-             FROM bible_verses bv JOIN bible_versions ver ON bv.version_id = ver.id
-             WHERE bv.version_id = 'tb-id' AND bv.book_name = ? AND bv.chapter = ? AND bv.verse BETWEEN ? AND ?
-             ORDER BY bv.verse ASC`
-          )
-          .all(parsedRef.bookName, parsedRef.chapter, parsedRef.verse, parsedRef.verseEnd) as Array<{
-          book_name: string;
-          chapter: number;
-          verse: number;
-          text: string;
-          version_code: string;
-        }>;
-      }
-      if (parsedRef.verse) {
-        return db
-          .prepare(
-            `SELECT bv.book_name, bv.chapter, bv.verse, bv.text, ver.code as version_code
-             FROM bible_verses bv JOIN bible_versions ver ON bv.version_id = ver.id
-             WHERE bv.version_id = 'tb-id' AND bv.book_name = ? AND bv.chapter = ? AND bv.verse = ?`
-          )
-          .all(parsedRef.bookName, parsedRef.chapter, parsedRef.verse) as Array<{
-          book_name: string;
-          chapter: number;
-          verse: number;
-          text: string;
-          version_code: string;
-        }>;
-      }
-      return [];
+      const { rows } = await resolveBibleReferenceFromDbOrApi(db, parsedRef, 'tb-id');
+      return rows;
     };
 
     const extractInlineRefs = (text: string): string[] => {
@@ -1280,26 +1253,18 @@ ${raw}`,
       }
     }
 
-    // Mode: 'format'
+    // Mode: 'format' (always strips chords & removes repeated sections/lines!)
     const offlineFormat = () => {
-      const blocks = raw
-        .replace(/\r\n/g, '\n')
-        .split(/\n{2,}/)
-        .map((b) => b.trim())
-        .filter(Boolean);
-      const formatted = blocks
-        .map((blk, i) => {
-          if (/^\[.+\]/.test(blk)) return blk;
-          const label = i === 1 && blocks.length >= 2 ? '[Chorus]' : `[Bait ${i === 0 ? 1 : i}]`;
-          return `${label}\n${blk}`;
-        })
-        .join('\n\n');
+      const dedup = deduplicateSongLyrics(raw);
+      const cleaned = dedup.cleanedLyrics || raw;
+      const firstLine = cleaned.split('\n').find((l) => l.trim() && !/^\[.+\]$/.test(l.trim())) || 'Lagu Ibadah Baru';
       return {
-        suggestedTitle: blocks[0]?.split('\n')[0]?.slice(0, 42) || 'Lagu Ibadah Baru',
+        suggestedTitle: firstLine.slice(0, 42),
         suggestedTheme: 'Pujian & Penyembahan',
         suggestedCategory: 'Pujian & Penyembahan',
-        suggestedNotes: 'Struktur dirapikan otomatis untuk proyeksi EasyWorship.',
-        formattedLyrics: formatted,
+        suggestedNotes: 'Struktur dirapikan & pengulangan bait/reff dibersihkan otomatis.',
+        formattedLyrics: cleaned,
+        removedDuplicates: dedup.removedSections + dedup.removedLines,
       };
     };
 
@@ -1312,9 +1277,10 @@ ${raw}`,
       const response = await ai.models.generateContent({
         model: FREE_TEXT_MODEL,
         contents: `Rapikan lirik lagu rohani berikut agar siap diproyeksikan di layar gereja (EasyWorship).
-Aturan:
+Aturan WAJIB:
 - Pisahkan seksi menggunakan tag [Bait 1], [Bait 2], [Pre-Chorus], [Chorus], atau [Bridge].
-- Hapus chord gitar (seperti C, G, Am, F/C) jika ada.
+- Hapus chord gitar (seperti C, G, Am, F/C) dan tanda pengulangan seperti (2x) atau "Ulangi Reff".
+- JANGAN ADA PENGULANGAN seksi (jika Chorus/Bait muncul lebih dari sekali, tuliskan cukup SATU kali saja!).
 - Setiap baris maksimal ~7-9 kata agar terbaca jelas oleh jemaat.
 - Jangan ubah makna lirik.
 
@@ -1336,31 +1302,177 @@ ${raw}`,
         },
       });
       const parsed = safeJsonParse(response.text, offlineFormat());
-      res.json({ offlineFallback: false, ...parsed });
+      const dedup = deduplicateSongLyrics(parsed.formattedLyrics || raw);
+      res.json({
+        offlineFallback: false,
+        ...parsed,
+        formattedLyrics: dedup.cleanedLyrics || parsed.formattedLyrics || raw,
+        removedDuplicates: dedup.removedSections + dedup.removedLines,
+      });
     } catch (err) {
       const { status, message } = formatAiError(err);
       res.status(status).json({ error: message });
     }
   });
 
-  // ==================== FREE GOOGLE AI: GROUNDED BIBLE FINDER ====================
-  router.post('/bible-assist', async (req, res) => {
-    const { query = '', versionId = 'tb-id' } = req.body ?? {};
+  // ==================== FREE GOOGLE AI + GOOGLE SEARCH: ONLINE WORSHIP LYRICS FINDER (ZERO REPETITION) ====================
+  router.post('/lyrics-online-search', async (req, res) => {
+    const { query = '', artist = '' } = req.body ?? {};
     const q = String(query || '').trim();
+    const artistHint = String(artist || '').trim();
     if (!q) {
-      res.status(400).json({ error: 'Topik atau pertanyaan pencarian Alkitab wajib diisi.' });
+      res.status(400).json({ error: 'Judul atau potongan lirik lagu wajib diisi.' });
       return;
     }
 
+    // 1. Check local SQLite library first for an exact/strong match when offline
+    const localMatch = db
+      .prepare('SELECT title, artist, category, theme, raw_lyrics FROM songs WHERE LOWER(title) LIKE ? LIMIT 1')
+      .get(`%${q.toLowerCase()}%`) as
+      | { title: string; artist: string; category: string; theme: string; raw_lyrics: string }
+      | undefined;
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      if (localMatch) {
+        const dedup = deduplicateSongLyrics(localMatch.raw_lyrics);
+        res.json({
+          offlineFallback: true,
+          title: localMatch.title,
+          artist: localMatch.artist || 'Tim Pujian',
+          category: localMatch.category || 'Pujian & Penyembahan',
+          theme: localMatch.theme || 'Pujian & Penyembahan',
+          rawLyrics: dedup.cleanedLyrics || localMatch.raw_lyrics,
+          removedDuplicates: dedup.removedSections + dedup.removedLines,
+          sources: [{ title: 'Database Lagu Lokal (Offline)', url: '' }],
+        });
+        return;
+      }
+      res.status(503).json({
+        error: 'Pencarian lirik online memerlukan GEMINI_API_KEY di server (.env / Settings > Secrets).',
+      });
+      return;
+    }
+
+    try {
+      const searchTarget = artistHint ? `${q} - ${artistHint}` : q;
+      const response = await ai.models.generateContent({
+        model: FREE_TEXT_MODEL,
+        contents: `Cari lirik lagu rohani / pujian penyembahan Kristen secara online untuk: "${searchTarget}".
+Gunakan Google Search untuk memastikan liriknya akurat sesuai lagu aslinya.
+
+ATURAN WAJIB FORMAT OUTPUT:
+1. Kembalikan HANYA objek JSON valid (tanpa teks tambahan di luar JSON) dengan format:
+{
+  "title": "Judul Lagu Resmi",
+  "artist": "Nama Penyanyi / Tim Pujian / Kidung",
+  "category": "Pujian & Penyembahan",
+  "theme": "Tema singkat (mis. Kasih, Syukur, Pengharapan)",
+  "rawLyrics": "[Bait 1]\\n...\\n\\n[Chorus]\\n..."
+}
+2. Di dalam "rawLyrics", pisahkan bagian dengan tag [Bait 1], [Bait 2], [Pre-Chorus], [Chorus], [Bridge].
+3. JANGAN ADA PENGULANGAN! Tuliskan setiap bait, chorus/reff, atau bridge cukup SATU KALI SAJA (jangan mengulang [Chorus] 2x/3x, jangan tulis "2x", jangan tulis "Ulangi Reff").
+4. Hapus seluruh chord gitar, tanda intro/musik/interlude.
+5. Setiap baris singkat & rapi siap diproyeksikan di layar gereja EasyWorship.`,
+        config: {
+          tools: [{ googleSearch: {} }],
+        },
+      });
+
+      const parsed = safeJsonParse<{
+        title?: string;
+        artist?: string;
+        category?: string;
+        theme?: string;
+        rawLyrics?: string;
+      }>(response.text, {});
+
+      // Extract grounded web sources from Google Search metadata
+      const groundingChunks =
+        (
+          response.candidates?.[0]?.groundingMetadata as
+            | { groundingChunks?: Array<{ web?: { title?: string; uri?: string } }> }
+            | undefined
+        )?.groundingChunks ?? [];
+      const sources = groundingChunks
+        .map((c) => ({
+          title: c.web?.title || 'Sumber Web',
+          url: c.web?.uri || '',
+        }))
+        .filter((s) => Boolean(s.url))
+        .slice(0, 4);
+
+      const rawFromAi = (parsed.rawLyrics || '').trim() || (response.text || '').replace(/```json|```/gi, '').trim();
+      if (!rawFromAi) {
+        res.status(404).json({ error: `Lirik untuk "${q}" tidak ditemukan secara online.` });
+        return;
+      }
+
+      const dedup = deduplicateSongLyrics(rawFromAi);
+      res.json({
+        offlineFallback: false,
+        title: parsed.title?.trim() || q,
+        artist: parsed.artist?.trim() || artistHint || 'Tim Pujian',
+        category: parsed.category?.trim() || 'Pujian & Penyembahan',
+        theme: parsed.theme?.trim() || 'Pujian & Penyembahan',
+        rawLyrics: dedup.cleanedLyrics || rawFromAi,
+        removedDuplicates: dedup.removedSections + dedup.removedLines,
+        sources,
+      });
+    } catch (err) {
+      const { status, message, requiresPaidKey } = formatAiError(err);
+      res.status(status).json({ error: message, requiresPaidKey });
+    }
+  });
+
+  // ==================== FREE GOOGLE AI: GROUNDED BIBLE FINDER (SUPPORTS CHAPTER RANGES + FULL 66-BOOK HYDRATION) ====================
+  router.post('/bible-assist', async (req, res) => {
+    const { query = '', versionId = 'tb-id' } = req.body ?? {};
+    const q = String(query || '').trim();
+    const safeVersionId = String(versionId || 'tb-id');
+    if (!q) {
+      res.status(400).json({ error: 'Topik atau referensi Alkitab wajib diisi.' });
+      return;
+    }
+
+    const formatVerse = (r: Record<string, unknown>) => ({
+      id: r.id,
+      versionId: r.version_id,
+      versionCode: r.version_code,
+      testament: r.testament,
+      bookNumber: r.book_number,
+      bookName: r.book_name,
+      chapter: r.chapter,
+      verse: r.verse,
+      text: r.text,
+    });
+
+    // 1. Direct structured reference match (e.g. "Yohanes pasal 1-10", "Tampilkan Yohanes 1-10", "Mazmur 23:1-6", "Yohanes tiga ayat enam belas")
+    const parsedDirect = parseIndonesianBibleVoiceQuery(q);
+    if (parsedDirect.intent === 'reference' && parsedDirect.bookName && parsedDirect.chapter) {
+      const { rows } = await resolveBibleReferenceFromDbOrApi(db, parsedDirect, safeVersionId);
+      const refLabel = formatParsedBibleRef(parsedDirect);
+      if (rows.length > 0) {
+        const verCode = rows[0].version_code || 'TB';
+        res.json({
+          offlineFallback: false,
+          pastoralSummary: `Menampilkan ${refLabel} (${verCode}) — ${rows.length} ayat terverifikasi siap diproyeksikan.`,
+          verses: rows.map((r) => formatVerse(r as unknown as Record<string, unknown>)),
+        });
+        return;
+      }
+    }
+
+    // 2. Gather local candidates for offline fallback & grounding
     const candidates = db
       .prepare(
         `SELECT bv.id, bv.version_id, ver.code as version_code, bv.testament, bv.book_number, bv.book_name, bv.chapter, bv.verse, bv.text
          FROM bible_verses bv
          JOIN bible_versions ver ON bv.version_id = ver.id
          WHERE bv.version_id = ?
-         LIMIT 120`
+         LIMIT 160`
       )
-      .all(String(versionId)) as Array<Record<string, unknown>>;
+      .all(safeVersionId) as Array<Record<string, unknown>>;
 
     const keywords = q
       .toLowerCase()
@@ -1376,23 +1488,11 @@ ${raw}`,
       })
       .sort((a, b) => b.score - a.score)
       .filter((x) => x.score > 0)
-      .slice(0, 6)
+      .slice(0, 8)
       .map((x) => x.row);
 
-    const formatVerse = (r: Record<string, unknown>) => ({
-      id: r.id,
-      versionId: r.version_id,
-      versionCode: r.version_code,
-      testament: r.testament,
-      bookNumber: r.book_number,
-      bookName: r.book_name,
-      chapter: r.chapter,
-      verse: r.verse,
-      text: r.text,
-    });
-
     const ai = getGeminiClient();
-    if (!ai || candidates.length === 0) {
+    if (!ai) {
       const list = scoredOffline.length > 0 ? scoredOffline : candidates.slice(0, 4);
       res.json({
         offlineFallback: true,
@@ -1406,17 +1506,16 @@ ${raw}`,
     }
 
     try {
-      const catalog = candidates
-        .map((c) => `ID=${c.id} | ${c.book_name} ${c.chapter}:${c.verse} -> "${String(c.text)}"`)
-        .join('\n');
-
       const response = await ai.models.generateContent({
         model: FREE_TEXT_MODEL,
-        contents: `Anda adalah asisten studi Alkitab gereja. Pilih maksimal 5 ID ayat yang PALING relevan dari daftar AYAT TERVERIFIKASI DI DATABASE berikut untuk topik/pertanyaan: "${q}".
-ATURAN KERAS: JANGAN PERNAH mengarang ayat baru! Hanya pilih verseIds yang ada dalam daftar di bawah.
-
-AYAT TERVERIFIKASI:
-${catalog}`,
+        contents: `Anda adalah asisten Alkitab gereja Indonesia yang sangat akurat.
+Permintaan operator: "${q}".
+Tentukan referensi ayat/pasal Alkitab Bahasa Indonesia (TB) yang PALING tepat untuk permintaan ini.
+ATURAN KERAS:
+- JANGAN mengarang teks ayat sendiri! Cukup kembalikan daftar referensi Alkitab standar di field "bibleRefs".
+- Gunakan nama kitab bahasa Indonesia (contoh: "Yohanes 3:16", "Yohanes pasal 1-10", "Mazmur 23:1-6", "Matius 6:9-13", "1 Korintus 13:4-8").
+- Jika permintaan meminta rentang pasal (mis. Yohanes pasal 1-10), kembalikan langsung rentang tersebut di "bibleRefs".
+- Jika permintaan berupa tema/topik/kisah Alkitab, kembalikan 2 sampai 5 referensi paling relevan.`,
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
@@ -1424,18 +1523,36 @@ ${catalog}`,
             type: Type.OBJECT,
             properties: {
               pastoralSummary: { type: Type.STRING },
-              verseIds: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+              bibleRefs: { type: Type.ARRAY, items: { type: Type.STRING } },
             },
           },
         },
       });
-      const parsed = safeJsonParse<{ pastoralSummary?: string; verseIds?: number[] }>(response.text, {});
-      const idSet = new Set(parsed.verseIds ?? []);
-      const selected = candidates.filter((c) => idSet.has(Number(c.id)));
-      const finalRows = selected.length > 0 ? selected : scoredOffline.slice(0, 5);
+
+      const parsed = safeJsonParse<{ pastoralSummary?: string; bibleRefs?: string[] }>(response.text, {});
+      const hydratedRows: Array<Record<string, unknown>> = [];
+      const seenKeys = new Set<string>();
+
+      for (const refStr of (parsed.bibleRefs ?? []).slice(0, 6)) {
+        const refParsed = parseIndonesianBibleVoiceQuery(String(refStr));
+        if (refParsed.intent === 'reference' && refParsed.bookName && refParsed.chapter) {
+          const { rows } = await resolveBibleReferenceFromDbOrApi(db, refParsed, safeVersionId);
+          for (const r of rows) {
+            const key = `${r.version_id}:${r.book_number}:${r.chapter}:${r.verse}`;
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              hydratedRows.push(r as unknown as Record<string, unknown>);
+            }
+          }
+        }
+      }
+
+      const finalRows = hydratedRows.length > 0 ? hydratedRows : scoredOffline.slice(0, 6);
       res.json({
         offlineFallback: false,
-        pastoralSummary: parsed.pastoralSummary || `Ayat terverifikasi untuk "${q}".`,
+        pastoralSummary:
+          parsed.pastoralSummary ||
+          `Ditemukan ${finalRows.length} ayat terverifikasi untuk "${q}".`,
         verses: finalRows.map(formatVerse),
       });
     } catch (err) {
@@ -1547,6 +1664,423 @@ ${verseList}`,
     } catch (err) {
       const { status, message } = formatAiError(err);
       res.status(status).json({ error: message });
+    }
+  });
+
+  // ==================== FREE GOOGLE AI: AUTO-STYLE & MATCHING BACKDROP ====================
+  router.post('/auto-style', async (req, res) => {
+    const { title = '', text = '', itemType = 'song' } = req.body ?? {};
+    const sample = String(text || title || '').trim();
+    if (!sample) {
+      res.status(400).json({ error: 'Judul atau teks slide wajib diisi untuk AI Auto-Style.' });
+      return;
+    }
+
+    const ALLOWED_FONTS = [
+      'Plus Jakarta Sans',
+      'DM Sans',
+      'Montserrat',
+      'Oswald',
+      'Playfair Display',
+      'Merriweather',
+      'Georgia',
+      'Arial',
+    ];
+
+    type StyleResult = {
+      fontFamily: string;
+      fontWeight: number;
+      maxFontSize: number;
+      textColor: string;
+      textAlign: 'left' | 'center' | 'right';
+      verticalAlign: 'top' | 'middle' | 'bottom';
+      textShadow: boolean;
+      textOutline: boolean;
+      backgroundOverlayOpacity: number;
+      bgTop: string;
+      bgMid: string;
+      bgBottom: string;
+      glowPrimary: string;
+      glowSecondary: string;
+      motif: 'light_rays' | 'aurora_waves' | 'starlight_sanctuary' | 'golden_horizon' | 'cross_glow';
+      designNote: string;
+    };
+
+    const lower = `${title} ${sample} ${itemType}`.toLowerCase();
+    let style: StyleResult =
+      itemType === 'bible'
+        ? {
+            fontFamily: 'Merriweather',
+            fontWeight: 700,
+            maxFontSize: 78,
+            textColor: '#FEF3C7',
+            textAlign: 'center',
+            verticalAlign: 'middle',
+            textShadow: true,
+            textOutline: false,
+            backgroundOverlayOpacity: 0.48,
+            bgTop: '#071526',
+            bgMid: '#0f2942',
+            bgBottom: '#050b14',
+            glowPrimary: '#38bdf8',
+            glowSecondary: '#f59e0b',
+            motif: 'aurora_waves',
+            designNote: 'Serif hangat keemasan untuk pembacaan Alkitab yang teduh dan mudah dibaca.',
+          }
+        : itemType === 'sermon' || itemType === 'announcement'
+        ? {
+            fontFamily: 'Montserrat',
+            fontWeight: 700,
+            maxFontSize: 82,
+            textColor: '#FFFFFF',
+            textAlign: 'center',
+            verticalAlign: 'middle',
+            textShadow: true,
+            textOutline: false,
+            backgroundOverlayOpacity: 0.5,
+            bgTop: '#090d1c',
+            bgMid: '#161e38',
+            bgBottom: '#060812',
+            glowPrimary: '#6366f1',
+            glowSecondary: '#38bdf8',
+            motif: 'starlight_sanctuary',
+            designNote: 'Tipografi bersih kontras tinggi agar poin khotbah/warta terbaca dari jarak jauh.',
+          }
+        : lower.includes('salib') || lower.includes('darah') || lower.includes('korban')
+        ? {
+            fontFamily: 'Playfair Display',
+            fontWeight: 700,
+            maxFontSize: 96,
+            textColor: '#FEF3C7',
+            textAlign: 'center',
+            verticalAlign: 'middle',
+            textShadow: true,
+            textOutline: false,
+            backgroundOverlayOpacity: 0.45,
+            bgTop: '#160a1e',
+            bgMid: '#2a1236',
+            bgBottom: '#090611',
+            glowPrimary: '#f59e0b',
+            glowSecondary: '#a855f7',
+            motif: 'cross_glow',
+            designNote: 'Nuansa penyembahan khidmat dengan kilau salib keemasan.',
+          }
+        : {
+            fontFamily: 'Plus Jakarta Sans',
+            fontWeight: 800,
+            maxFontSize: 104,
+            textColor: '#FFFFFF',
+            textAlign: 'center',
+            verticalAlign: 'middle',
+            textShadow: true,
+            textOutline: true,
+            backgroundOverlayOpacity: 0.42,
+            bgTop: '#0a1428',
+            bgMid: '#16254a',
+            bgBottom: '#060913',
+            glowPrimary: '#f59e0b',
+            glowSecondary: '#38bdf8',
+            motif: 'light_rays',
+            designNote: 'Lirik pujian kontras tinggi dengan sorot cahaya hangat.',
+          };
+
+    let offlineFallback = false;
+    const ai = getGeminiClient();
+
+    if (!ai) {
+      offlineFallback = true;
+    } else {
+      try {
+        const response = await ai.models.generateContent({
+          model: FREE_TEXT_MODEL,
+          contents: `Anda adalah Art Director EasyWorship gereja.
+Analisis judul dan teks berikut, lalu tentukan gaya tipografi (fontFamily, fontWeight, maxFontSize, textColor, textAlign, verticalAlign) dan palet latar 16:9 gelap yang paling serasi agar teks terbaca jelas di proyektor LED gereja.
+fontFamily HARUS salah satu dari: ${ALLOWED_FONTS.join(', ')}.
+motif HARUS salah satu dari: light_rays, aurora_waves, starlight_sanctuary, golden_horizon, cross_glow.
+Tipe item: ${String(itemType)}
+Judul: ${String(title)}
+Isi: ${sample.slice(0, 600)}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                fontFamily: { type: Type.STRING },
+                fontWeight: { type: Type.NUMBER },
+                maxFontSize: { type: Type.NUMBER },
+                textColor: { type: Type.STRING },
+                textAlign: { type: Type.STRING },
+                verticalAlign: { type: Type.STRING },
+                textShadow: { type: Type.BOOLEAN },
+                textOutline: { type: Type.BOOLEAN },
+                backgroundOverlayOpacity: { type: Type.NUMBER },
+                bgTop: { type: Type.STRING },
+                bgMid: { type: Type.STRING },
+                bgBottom: { type: Type.STRING },
+                glowPrimary: { type: Type.STRING },
+                glowSecondary: { type: Type.STRING },
+                motif: { type: Type.STRING },
+                designNote: { type: Type.STRING },
+              },
+            },
+          },
+        });
+        const p = safeJsonParse<Partial<StyleResult>>(response.text, {});
+        const validMotifs = ['light_rays', 'aurora_waves', 'starlight_sanctuary', 'golden_horizon', 'cross_glow'] as const;
+        style = {
+          fontFamily: p.fontFamily && ALLOWED_FONTS.includes(p.fontFamily) ? p.fontFamily : style.fontFamily,
+          fontWeight: [400, 600, 700, 800].includes(Number(p.fontWeight)) ? Number(p.fontWeight) : style.fontWeight,
+          maxFontSize: Math.min(128, Math.max(58, Number(p.maxFontSize) || style.maxFontSize)),
+          textColor: sanitizeHexColor(p.textColor, style.textColor),
+          textAlign: p.textAlign === 'left' || p.textAlign === 'right' ? p.textAlign : 'center',
+          verticalAlign: p.verticalAlign === 'top' || p.verticalAlign === 'bottom' ? p.verticalAlign : 'middle',
+          textShadow: p.textShadow !== undefined ? Boolean(p.textShadow) : true,
+          textOutline: p.textOutline !== undefined ? Boolean(p.textOutline) : style.textOutline,
+          backgroundOverlayOpacity: Math.min(0.7, Math.max(0.25, Number(p.backgroundOverlayOpacity) || style.backgroundOverlayOpacity)),
+          bgTop: sanitizeHexColor(p.bgTop, style.bgTop),
+          bgMid: sanitizeHexColor(p.bgMid, style.bgMid),
+          bgBottom: sanitizeHexColor(p.bgBottom, style.bgBottom),
+          glowPrimary: sanitizeHexColor(p.glowPrimary, style.glowPrimary),
+          glowSecondary: sanitizeHexColor(p.glowSecondary, style.glowSecondary),
+          motif: validMotifs.includes(p.motif as (typeof validMotifs)[number])
+            ? (p.motif as (typeof validMotifs)[number])
+            : style.motif,
+          designNote: p.designNote || 'Gaya font & latar belakang dipadukan otomatis oleh Google AI.',
+        };
+      } catch (err) {
+        const { status, message, requiresPaidKey } = formatAiError(err);
+        res.status(status).json({ error: message, requiresPaidKey });
+        return;
+      }
+    }
+
+    const svgContent = buildSanctuarySvg(style);
+    const filename = `ai_style_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.svg`;
+    const savedPath = path.join(generatedDir, filename);
+    fs.writeFileSync(savedPath, svgContent, 'utf-8');
+    const savedUrl = `/generated/${filename}`;
+
+    const id = `media-ai-${crypto.randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO media_items (id, title, category, media_type, file_path, url, mime_type, file_size, duration_sec, thumbnail_url, is_favorite, folder, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      `AI Tema: ${String(title || 'Ibadah').slice(0, 42)}`,
+      'Generated AI Media',
+      'image',
+      savedPath,
+      savedUrl,
+      'image/svg+xml',
+      Buffer.byteLength(svgContent, 'utf-8'),
+      0,
+      savedUrl,
+      0,
+      'AI Auto-Style',
+      JSON.stringify({ title, itemType, ...style }),
+      now
+    );
+
+    res.json({
+      offlineFallback,
+      backgroundUrl: savedUrl,
+      designNote: style.designNote,
+      typography: {
+        fontFamily: style.fontFamily,
+        fontWeight: style.fontWeight,
+        maxFontSize: style.maxFontSize,
+        manualFontSize: null,
+        textColor: style.textColor,
+        textAlign: style.textAlign,
+        verticalAlign: style.verticalAlign,
+        textShadow: style.textShadow,
+        textOutline: style.textOutline,
+        backgroundOverlayOpacity: style.backgroundOverlayOpacity,
+      },
+    });
+  });
+
+  // ==================== FREE GOOGLE AI: UNIFIED EASYWORSHIP QUICK COMMAND ====================
+  router.post('/quick-command', async (req, res) => {
+    const { prompt = '' } = req.body ?? {};
+    const query = String(prompt || '').trim();
+    if (!query) {
+      res.status(400).json({ error: 'Ketik perintah untuk Google AI terlebih dahulu.' });
+      return;
+    }
+
+    // 1. Check if the operator directly mentioned a Bible reference (single verse, range, chapter, or multi-chapter like "Yohanes pasal 1-10")
+    const parsedRef = parseIndonesianBibleVoiceQuery(query);
+    if (parsedRef.intent === 'reference' && parsedRef.bookName && parsedRef.chapter) {
+      const { rows: refRows } = await resolveBibleReferenceFromDbOrApi(db, parsedRef, 'tb-id');
+
+      if (refRows.length > 0) {
+        const refLabel = formatParsedBibleRef(parsedRef);
+        const verCode = refRows[0].version_code || 'TB';
+        res.json({
+          offlineFallback: false,
+          actionType: 'slides',
+          itemType: 'bible',
+          title: `${refLabel} (${verCode})`,
+          summary: `${refLabel} (${verCode}) terverifikasi — ${refRows.length} slide ayat siap tayang.`,
+          backgroundUrl: '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg',
+          slides: refRows.map((r, i) => ({
+            id: `qc-bible-${r.chapter}-${r.verse}-${i}-${Date.now()}`,
+            label: `${r.book_name} ${r.chapter}:${r.verse}`,
+            sectionType: 'scripture',
+            text: `${r.verse}. ${r.text}`,
+            lines: [r.text],
+            reference: `${r.book_name} ${r.chapter}:${r.verse}`,
+            bibleVersion: r.version_code || 'TB',
+          })),
+        });
+        return;
+      }
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      // Offline helpful fallback: turn the prompt into clean slides
+      const lines = query
+        .split(/[\n;.]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      res.json({
+        offlineFallback: true,
+        actionType: 'slides',
+        itemType: 'announcement',
+        title: lines[0]?.slice(0, 48) || 'Slide Cepat',
+        summary: 'Mode offline aktif: perintah diubah langsung menjadi slide siap tayang.',
+        backgroundUrl: '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
+        slides: lines.map((ln, idx) => ({
+          id: `qc-off-${idx}-${Date.now()}`,
+          label: `Slide ${idx + 1}`,
+          sectionType: 'announcement',
+          text: ln,
+          lines: [ln],
+        })),
+      });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: FREE_TEXT_MODEL,
+        contents: `Anda adalah asisten operator multimedia gereja EasyWorship (GENDEV WORSHIPME).
+Operator mengetik perintah cepat: "${query}".
+Hasilkan rangkaian slide siap tayang proyektor gereja dalam Bahasa Indonesia yang rapi, singkat, dan penuh hormat (maksimal 2-3 baris per slide).
+Jika perintah menyebut atau cocok dengan referensi ayat Alkitab, cantumkan referensinya di field "bibleRef" (mis. "Yohanes 3:16" atau "Mazmur 23:1-3") agar sistem mengambil teks Alkitab Terjemahan Baru resmi dari database.
+Jika perintah meminta pengumuman/alert singkat, isi juga "shortAlert" (maks 85 karakter).`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              itemType: {
+                type: Type.STRING,
+                description: 'Salah satu dari: sermon, announcement, bible, song',
+              },
+              title: { type: Type.STRING },
+              summary: { type: Type.STRING },
+              shortAlert: { type: Type.STRING },
+              slides: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING },
+                    text: { type: Type.STRING },
+                    bibleRef: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = safeJsonParse<{
+        itemType?: 'sermon' | 'announcement' | 'bible' | 'song';
+        title?: string;
+        summary?: string;
+        shortAlert?: string;
+        slides?: Array<{ label?: string; text?: string; bibleRef?: string }>;
+      }>(response.text, {});
+
+      const builtSlides = [];
+      for (let i = 0; i < (parsed.slides?.length || 0); i++) {
+        const sl = parsed.slides![i];
+        const ref = sl.bibleRef?.trim();
+        let text = String(sl.text || '').trim();
+        if (ref) {
+          const rParsed = parseIndonesianBibleVoiceQuery(ref);
+          if (rParsed.intent === 'reference' && rParsed.bookName && rParsed.chapter) {
+            const { rows: vRows } = await resolveBibleReferenceFromDbOrApi(db, rParsed, 'tb-id');
+            if (vRows.length > 0) {
+              if (parsed.itemType === 'bible' && vRows.length > 1) {
+                for (let j = 0; j < vRows.length; j++) {
+                  const vr = vRows[j];
+                  builtSlides.push({
+                    id: `qc-ai-${i}-${j}-${Date.now()}`,
+                    label: `${vr.book_name} ${vr.chapter}:${vr.verse}`,
+                    sectionType: 'scripture',
+                    text: `${vr.verse}. ${vr.text}`,
+                    lines: [vr.text],
+                    reference: `${vr.book_name} ${vr.chapter}:${vr.verse}`,
+                    bibleVersion: vr.version_code || 'TB',
+                  });
+                }
+                continue;
+              }
+              text = vRows.map((v) => `${v.verse}. ${v.text}`).join(' ');
+            }
+          }
+        }
+        if (text) {
+          builtSlides.push({
+            id: `qc-ai-${i}-${Date.now()}`,
+            label: String(sl.label || `Slide ${i + 1}`),
+            sectionType: ref ? 'scripture' : parsed.itemType === 'sermon' ? 'sermon' : 'announcement',
+            text,
+            lines: text.split('\n').filter(Boolean),
+            reference: ref || undefined,
+            bibleVersion: ref ? 'TB' : undefined,
+          });
+        }
+      }
+
+      const finalSlides =
+        builtSlides.length > 0
+          ? builtSlides
+          : [
+              {
+                id: `qc-fallback-${Date.now()}`,
+                label: 'Slide 1',
+                sectionType: 'announcement',
+                text: query,
+                lines: [query],
+              },
+            ];
+
+      res.json({
+        offlineFallback: false,
+        actionType: 'slides',
+        itemType: parsed.itemType || 'sermon',
+        title: parsed.title || query.slice(0, 48),
+        summary: parsed.summary || 'Slide berhasil disiapkan oleh Google AI.',
+        shortAlert: parsed.shortAlert?.trim() || undefined,
+        backgroundUrl:
+          parsed.itemType === 'bible'
+            ? '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg'
+            : '/src/assets/images/bg_worship_light_rays_1795844114752.jpg',
+        slides: finalSlides,
+      });
+    } catch (err) {
+      const { status, message, requiresPaidKey } = formatAiError(err);
+      res.status(status).json({ error: message, requiresPaidKey });
     }
   });
 

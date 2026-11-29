@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_TYPOGRAPHY,
   computeDynamicLayout,
+  deduplicateSongLyrics,
   generateSlidesFromLyrics,
   splitLineAtWordBoundary,
 } from '../src/utils/dynamicLyrics';
@@ -80,5 +81,30 @@ describe('Dynamic Lyrics Engine', () => {
       minFontSize: 44,
     });
     expect(wrapped.lines.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('deduplicates repeated sections, consecutive lines, guitar chords, and (2x) cues', () => {
+    const dirtyLyrics = `[Bait 1]
+G          D/F#      Em7
+Saat ku masuk ke hadirat-Mu (2x)
+Saat ku masuk ke hadirat-Mu
+[Chorus]
+[C]Kasih-Mu [G]tiada berkesudahan
+Ulangi Reff
+[Chorus]
+Kasih-Mu tiada berkesudahan
+[Bridge]
+Haleluya kupuji nama-Mu`;
+
+    const res = deduplicateSongLyrics(dirtyLyrics);
+    expect(res.removedSections + res.removedLines).toBeGreaterThan(0);
+    expect(res.cleanedLyrics).not.toContain('D/F#');
+    expect(res.cleanedLyrics).not.toContain('(2x)');
+    expect(res.cleanedLyrics).not.toContain('Ulangi Reff');
+    expect(res.cleanedLyrics).not.toContain('[C]');
+    // Chorus should appear exactly once
+    const chorusMatches = res.cleanedLyrics.match(/Kasih-Mu tiada berkesudahan/g) ?? [];
+    expect(chorusMatches).toHaveLength(1);
+    expect(res.cleanedLyrics).toContain('Haleluya kupuji nama-Mu');
   });
 });

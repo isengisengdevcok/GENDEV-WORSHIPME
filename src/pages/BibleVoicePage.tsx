@@ -7,13 +7,15 @@ import {
   Download,
   FileUp,
   History,
+  ListPlus,
+  Loader2,
   Mic,
   MicOff,
   Play,
   Search,
   Send,
+  Sparkles,
   Trash2,
-  Volume2,
 } from 'lucide-react';
 import { api } from '@/src/services/api';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
@@ -28,6 +30,7 @@ import type {
   BibleImportValidationReport,
   BibleVerse,
   BibleVersion,
+  PlaylistItem,
   VoiceModelInfo,
   VoiceSearchResult,
 } from '@/src/types';
@@ -41,8 +44,13 @@ export function BibleVoicePage() {
   const [selectedBook, setSelectedBook] = useState('Yohanes');
   const [selectedChapter, setSelectedChapter] = useState(3);
   const [verses, setVerses] = useState<BibleVerse[]>([]);
+  const [chapterLoading, setChapterLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<BibleVerse[] | null>(null);
+  const [searchLabel, setSearchLabel] = useState<string | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [aiBibleBusy, setAiBibleBusy] = useState(false);
+  const [aiBibleNote, setAiBibleNote] = useState<string | null>(null);
 
   // Compare, Bookmarks, History
   const [compareData, setCompareData] = useState<Array<BibleVerse & { versionName: string }>>([]);
@@ -50,7 +58,7 @@ export function BibleVoicePage() {
   const [history, setHistory] = useState<BibleHistoryItem[]>([]);
   const [activeTab, setActiveTab] = useState<'reader' | 'voice' | 'bookmarks' | 'history'>('reader');
 
-  // Bible Import Wizard (10-Step)
+  // Bible Import Wizard
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
   const [importFilename, setImportFilename] = useState('');
@@ -64,10 +72,11 @@ export function BibleVoicePage() {
     sourceInfo: '',
   });
 
-  // Offline Voice Search & Model Management
+  // Voice Search & Model Management
   const [voiceModels, setVoiceModels] = useState<VoiceModelInfo[]>([]);
   const [isListening, setIsListening] = useState(false);
   const [voiceTranscript, setVoiceTranscript] = useState('');
+  const [voiceLoading, setVoiceLoading] = useState(false);
   const [voiceResult, setVoiceResult] = useState<VoiceSearchResult | null>(null);
   const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedMicId, setSelectedMicId] = useState(settings.voice.microphoneDeviceId || 'default');
@@ -81,10 +90,20 @@ export function BibleVoicePage() {
   }, []);
 
   const loadChapterVerses = useCallback(async () => {
-    const list = await api.getBibleVerses(selectedVersionId, selectedBook, selectedChapter);
-    setVerses(list);
-    if (list.length > 0) {
-      void api.recordBibleHistory({ versionId: selectedVersionId, bookName: selectedBook, chapter: selectedChapter, verse: list[0].verse });
+    setChapterLoading(true);
+    try {
+      const list = await api.getBibleVerses(selectedVersionId, selectedBook, selectedChapter);
+      setVerses(list);
+      if (list.length > 0) {
+        void api.recordBibleHistory({
+          versionId: selectedVersionId,
+          bookName: selectedBook,
+          chapter: selectedChapter,
+          verse: list[0].verse,
+        });
+      }
+    } finally {
+      setChapterLoading(false);
     }
   }, [selectedBook, selectedChapter, selectedVersionId]);
 
@@ -105,27 +124,32 @@ export function BibleVoicePage() {
     void loadChapterVerses();
   }, [loadChapterVerses]);
 
-  const handleSearchBible = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!searchQuery.trim()) {
-      setSearchResults(null);
-      return;
+  const buildVersesPlaylistItem = (list: BibleVerse[], customTitle?: string): PlaylistItem => {
+    const first = list[0];
+    const last = list[list.length - 1];
+    const vCode = first?.versionCode || 'TB';
+    let autoTitle = `${first.bookName} ${first.chapter}:${first.verse} (${vCode})`;
+    if (list.length > 1) {
+      const uniqueBooks = new Set(list.map((x) => x.bookName));
+      if (uniqueBooks.size === 1) {
+        autoTitle =
+          first.chapter === last.chapter
+            ? `${first.bookName} ${first.chapter}:${first.verse}-${last.verse} (${vCode})`
+            : `${first.bookName} Pasal ${first.chapter}-${last.chapter} (${vCode})`;
+      } else {
+        autoTitle = `${first.bookName} ${first.chapter}:${first.verse} +${list.length - 1} ayat (${vCode})`;
+      }
     }
-    const res = await api.searchBible(searchQuery, selectedVersionId);
-    setSearchResults(res);
-  };
-
-  const handleProjectVerse = (v: BibleVerse, mode: 'preview' | 'live' | 'playlist') => {
-    const ref = `${v.bookName} ${v.chapter}:${v.verse}`;
-    const item = {
-      id: `bible-${v.versionId}-${v.bookNumber}-${v.chapter}-${v.verse}`,
-      type: 'bible' as const,
-      title: `${ref} (${v.versionCode || 'TB'})`,
-      subtitle: v.bookName,
+    return {
+      id: `bible-set-${first.versionId}-${first.bookNumber}-${first.chapter}-${first.verse}-${Date.now()}`,
+      type: 'bible',
+      title: customTitle || autoTitle,
+      subtitle: `${list.length} ayat · ${vCode}`,
       backgroundUrl: '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg',
-      backgroundType: 'image' as const,
-      slides: [
-        {
+      backgroundType: 'image',
+      slides: list.map((v) => {
+        const ref = `${v.bookName} ${v.chapter}:${v.verse}`;
+        return {
           id: `slide-${v.id}`,
           label: ref,
           sectionType: 'scripture' as const,
@@ -133,12 +157,79 @@ export function BibleVoicePage() {
           lines: [v.text],
           reference: ref,
           bibleVersion: settings.bible.showVersionOnProjector ? v.versionCode || 'TB' : undefined,
-        },
-      ],
+        };
+      }),
     };
+  };
+
+  const handleProjectVerse = (v: BibleVerse, mode: 'preview' | 'live' | 'playlist') => {
+    const item = buildVersesPlaylistItem([v]);
     if (mode === 'preview') sendPlaylistItemToPreview(item, 0);
     else if (mode === 'live') void sendItemDirectlyToLive(item, 0);
     else void addToPlaylist(item);
+  };
+
+  const handleProjectVerseList = (list: BibleVerse[], mode: 'preview' | 'live' | 'playlist', title?: string) => {
+    if (list.length === 0) return;
+    const item = buildVersesPlaylistItem(list, title);
+    if (mode === 'preview') {
+      sendPlaylistItemToPreview(item, 0);
+      notify(`${list.length} ayat dimuat ke Preview.`);
+    } else if (mode === 'live') {
+      void sendItemDirectlyToLive(item, 0);
+      notify(`${list.length} ayat ditayangkan ke Live Proyektor.`);
+    } else {
+      void addToPlaylist(item);
+    }
+  };
+
+  const handleSearchBible = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!searchQuery.trim()) {
+      setSearchResults(null);
+      setSearchLabel(null);
+      setAiBibleNote(null);
+      return;
+    }
+    setSearchLoading(true);
+    setAiBibleNote(null);
+    try {
+      const res = await api.searchBible(searchQuery.trim(), selectedVersionId);
+      setSearchResults(res);
+      setSearchLabel(searchQuery.trim());
+      if (res.length > 0) {
+        sendPlaylistItemToPreview(buildVersesPlaylistItem(res), 0);
+        notify(`Ditemukan ${res.length} ayat untuk "${searchQuery.trim()}".`);
+      } else {
+        notify(`Ayat "${searchQuery.trim()}" tidak ditemukan. Coba tombol AI Alkitab.`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal mencari ayat');
+    } finally {
+      setSearchLoading(false);
+    }
+  };
+
+  const handleAiBibleSearch = async () => {
+    if (!searchQuery.trim()) {
+      notify('Ketik referensi (mis. "Yohanes pasal 1-10") atau topik Alkitab terlebih dahulu.');
+      return;
+    }
+    setAiBibleBusy(true);
+    try {
+      const res = await api.runAiBibleAssist(searchQuery.trim(), selectedVersionId);
+      setSearchResults(res.verses);
+      setSearchLabel(`AI Alkitab: ${searchQuery.trim()}`);
+      setAiBibleNote(res.pastoralSummary);
+      if (res.verses.length > 0) {
+        sendPlaylistItemToPreview(buildVersesPlaylistItem(res.verses), 0);
+      }
+      notify(res.pastoralSummary);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal menjalankan AI Alkitab');
+    } finally {
+      setAiBibleBusy(false);
+    }
   };
 
   const handleBookmarkVerse = async (v: BibleVerse) => {
@@ -200,17 +291,28 @@ export function BibleVoicePage() {
     }
   };
 
-  // Offline Indonesian Voice Search Handlers
+  // Indonesian Voice Search Handlers
   const runVoiceSearchQuery = async (transcript: string, engineLabel?: string) => {
     if (!transcript.trim()) return;
     setVoiceTranscript(transcript);
-    const activeModel = voiceModels.find((m) => m.id === settings.voice.activeModelId);
-    const res = await api.voiceSearch(
-      transcript,
-      selectedVersionId,
-      engineLabel || activeModel?.name || 'Offline Indonesian Parser + FTS5'
-    );
-    setVoiceResult(res);
+    setVoiceLoading(true);
+    try {
+      const activeModel = voiceModels.find((m) => m.id === settings.voice.activeModelId);
+      const res = await api.voiceSearch(
+        transcript,
+        selectedVersionId,
+        engineLabel || activeModel?.name || 'Indonesian Parser + Alkitab TB'
+      );
+      setVoiceResult(res);
+      if (res.verses.length > 0) {
+        sendPlaylistItemToPreview(buildVersesPlaylistItem(res.verses), 0);
+        notify(`Pencarian suara memuat ${res.verses.length} ayat ke Preview.`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal memproses pencarian suara');
+    } finally {
+      setVoiceLoading(false);
+    }
   };
 
   const toggleMicrophoneListening = () => {
@@ -244,7 +346,7 @@ export function BibleVoicePage() {
 
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRec) {
-      notify('Browser tidak mendukung SpeechRecognition langsung. Gunakan input perintah suara di bawah untuk pencarian offline.');
+      notify('Browser tidak mendukung SpeechRecognition langsung. Gunakan kotak perintah suara di bawah.');
       return;
     }
 
@@ -254,7 +356,7 @@ export function BibleVoicePage() {
     rec.onresult = (ev) => {
       const spoken = ev.results?.[0]?.[0]?.transcript || '';
       if (spoken) {
-        void runVoiceSearchQuery(spoken, 'Offline Speech Engine + SQLite FTS5');
+        void runVoiceSearchQuery(spoken, 'Speech Engine Indonesia + Alkitab TB');
       }
     };
     rec.onerror = () => setIsListening(false);
@@ -266,18 +368,20 @@ export function BibleVoicePage() {
 
   const filteredBooks = BIBLE_BOOKS.filter((b) => testamentFilter === 'ALL' || b.testament === testamentFilter);
   const activeBookMeta = BIBLE_BOOKS.find((b) => b.nameId === selectedBook) ?? BIBLE_BOOKS[42];
-  const activeVersion = versions.find((v) => v.id === selectedVersionId);
+  const displayedVerses = searchResults ?? verses;
+  const selectCls =
+    'h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0E111B] text-slate-900 dark:text-slate-100 px-3 text-xs';
 
   return (
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-            Alkitab Multiversi &amp; Pencarian Suara Offline
+            Alkitab Multiversi, AI Alkitab &amp; Pencarian Suara
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Default: Terjemahan Baru (TB) · Mendukung impor USFM, OSIS XML, Zefania XML, JSON, CSV, TXT
+            Terjemahan Baru (TB) 66 Kitab otomatis sinkron &amp; cache SQLite · Mendukung rentang pasal (mis. Yohanes pasal 1-10)
           </p>
         </div>
 
@@ -285,27 +389,27 @@ export function BibleVoicePage() {
           <select
             value={selectedVersionId}
             onChange={(e) => setSelectedVersionId(e.target.value)}
-            className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121521] px-3 text-sm"
+            className={`${selectCls} text-sm`}
           >
             {versions.map((v) => (
               <option key={v.id} value={v.id}>
-                {v.code} — {v.name} ({v.verseCount} ayat)
+                {v.code} — {v.name} ({v.verseCount} ayat tersimpan)
               </option>
             ))}
           </select>
 
           <Button variant="outline" onClick={() => setWizardOpen(true)}>
-            <FileUp className="h-4 w-4 text-cyan-400" /> Bible Import Wizard
+            <FileUp className="h-4 w-4 text-cyan-500" /> Import Alkitab
           </Button>
         </div>
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#121521] w-fit border border-slate-200 dark:border-slate-800">
+      <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#121521] w-fit border border-slate-200 dark:border-slate-800">
         {(
           [
-            ['reader', 'Bible Reader', BookOpen],
-            ['voice', 'Offline Voice Search', Mic],
+            ['reader', 'Alkitab & AI', BookOpen],
+            ['voice', 'Pencarian Suara', Mic],
             ['bookmarks', `Bookmark (${bookmarks.length})`, Bookmark],
             ['history', 'Riwayat Baca', History],
           ] as const
@@ -325,52 +429,77 @@ export function BibleVoicePage() {
         ))}
       </div>
 
-      {/* TAB 1: BIBLE READER */}
+      {/* TAB 1: BIBLE READER + AI ALKITAB */}
       {activeTab === 'reader' && (
         <div className="space-y-4">
-          {/* Honest Licensing Note for TB */}
-          {activeVersion?.code === 'TB' && activeVersion.verseCount < 1000 && (
-            <div className="rounded-xl border border-blue-500/30 bg-blue-950/20 px-4 py-3 text-xs text-blue-200 flex flex-wrap items-center justify-between gap-2">
-              <span>
-                Versi TB saat ini berisi {activeVersion.verseCount} ayat utama siap pakai. Untuk teks TB 31.102 ayat lengkap sesuai lisensi, impor file TB resmi Anda melalui Bible Import Wizard.
-              </span>
-              <Button size="sm" variant="secondary" onClick={() => setWizardOpen(true)}>
-                Buka Import Wizard
-              </Button>
-            </div>
-          )}
-
-          <form onSubmit={handleSearchBible} className="flex gap-2">
-            <div className="relative flex-1">
+          <form onSubmit={handleSearchBible} className="flex flex-wrap gap-2">
+            <div className="relative flex-1 min-w-[240px]">
               <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder='Cari referensi ("Yohanes 3:16") atau kata kunci ("kasih", "pengharapan", "gembala")...'
+                placeholder='Contoh: "Yohanes pasal 1-10", "Yohanes 3:16-18", "Mazmur 23", atau topik "kasih"...'
                 className="pl-9"
               />
             </div>
-            <Button type="submit">Cari Ayat</Button>
+            <Button type="submit" disabled={searchLoading} className="whitespace-nowrap">
+              {searchLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+              Cari Ayat
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={aiBibleBusy}
+              onClick={() => void handleAiBibleSearch()}
+              className="whitespace-nowrap"
+            >
+              {aiBibleBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4 text-violet-500" />}
+              AI Alkitab
+            </Button>
             {searchResults && (
-              <Button type="button" variant="outline" onClick={() => { setSearchResults(null); setSearchQuery(''); }}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setSearchResults(null);
+                  setSearchLabel(null);
+                  setAiBibleNote(null);
+                  setSearchQuery('');
+                }}
+              >
                 Reset
               </Button>
             )}
           </form>
 
+          {aiBibleNote && (
+            <div className="rounded-xl border border-violet-500/30 bg-violet-50 dark:bg-violet-950/25 px-4 py-2.5 text-xs text-violet-900 dark:text-violet-200 flex items-center justify-between gap-3">
+              <span>{aiBibleNote}</span>
+              <button
+                type="button"
+                onClick={() => setAiBibleNote(null)}
+                className="text-slate-500 hover:text-slate-900 dark:hover:text-white shrink-0"
+              >
+                Tutup
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Book & Chapter Selector */}
             <Card className="lg:col-span-4">
               <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-sm">Navigasi Kitab &amp; Pasal</CardTitle>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-sm">Navigasi 66 Kitab &amp; Pasal</CardTitle>
                   <div className="flex gap-1">
                     {(['ALL', 'OT', 'NT'] as const).map((tf) => (
                       <button
                         key={tf}
                         onClick={() => setTestamentFilter(tf)}
                         className={`px-2 py-0.5 rounded text-[11px] font-medium ${
-                          testamentFilter === tf ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'
+                          testamentFilter === tf
+                            ? 'bg-violet-600 text-white'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
                         {tf === 'ALL' ? 'Semua' : tf === 'OT' ? 'PL' : 'PB'}
@@ -380,7 +509,7 @@ export function BibleVoicePage() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
-                <div className="grid grid-cols-2 gap-1.5 max-h-[250px] overflow-y-auto pr-1">
+                <div className="grid grid-cols-2 gap-1.5 max-h-[260px] overflow-y-auto pr-1">
                   {filteredBooks.map((b) => (
                     <button
                       key={b.number}
@@ -388,8 +517,9 @@ export function BibleVoicePage() {
                         setSelectedBook(b.nameId);
                         setSelectedChapter(1);
                         setSearchResults(null);
+                        setSearchLabel(null);
                       }}
-                      className={`text-left px-2.5 py-1.5 rounded-lg text-xs truncate ${
+                      className={`text-left px-2.5 py-1.5 rounded-lg text-xs truncate transition-colors ${
                         selectedBook === b.nameId
                           ? 'bg-violet-600 text-white font-medium'
                           : 'bg-slate-100 dark:bg-[#0B0D14] text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
@@ -401,19 +531,20 @@ export function BibleVoicePage() {
                 </div>
 
                 <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
-                  <p className="text-xs text-slate-400 mb-2">Pasal ({activeBookMeta.nameId})</p>
-                  <div className="grid grid-cols-6 gap-1 max-h-[140px] overflow-y-auto">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">Pasal ({activeBookMeta.nameId})</p>
+                  <div className="grid grid-cols-6 gap-1 max-h-[150px] overflow-y-auto">
                     {Array.from({ length: activeBookMeta.chapters }, (_, i) => i + 1).map((ch) => (
                       <button
                         key={ch}
                         onClick={() => {
                           setSelectedChapter(ch);
                           setSearchResults(null);
+                          setSearchLabel(null);
                         }}
-                        className={`h-7 rounded text-xs font-mono ${
-                          selectedChapter === ch
+                        className={`h-7 rounded text-xs font-mono transition-colors ${
+                          selectedChapter === ch && !searchResults
                             ? 'bg-cyan-600 text-white font-semibold'
-                            : 'bg-slate-100 dark:bg-[#0B0D14] text-slate-400 hover:text-white'
+                            : 'bg-slate-100 dark:bg-[#0B0D14] text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
                         {ch}
@@ -424,39 +555,68 @@ export function BibleVoicePage() {
               </CardContent>
             </Card>
 
-            {/* Verses Display + Compare */}
+            {/* Verses Display + Batch Actions + Compare */}
             <Card className="lg:col-span-8">
-              <CardHeader>
-                <CardTitle>
-                  {searchResults
-                    ? `Hasil Pencarian (${searchResults.length} ayat)`
-                    : `${selectedBook} Pasal ${selectedChapter}`}
-                </CardTitle>
-                <CardDescription>
-                  Klik Preview, Live, atau Bandingkan terjemahan pada ayat pilihan Anda
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3 max-h-[520px] overflow-y-auto">
-                {(searchResults ?? verses).length === 0 ? (
-                  <div className="py-8 text-center space-y-2">
-                    <p className="text-sm text-slate-400">
-                      Belum ada ayat tersimpan untuk pasal ini di korpus starter.
-                    </p>
-                    <Button size="sm" variant="outline" onClick={() => setWizardOpen(true)}>
-                      Impor Alkitab Lengkap via Wizard
+              <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <CardTitle className="truncate">
+                    {searchResults
+                      ? `${searchLabel || 'Hasil Pencarian'} (${searchResults.length} ayat)`
+                      : `${selectedBook} Pasal ${selectedChapter} (${verses.length} ayat)`}
+                  </CardTitle>
+                  <CardDescription>
+                    Klik Preview, Live, atau kirim seluruh hasil bacaan sekaligus ke Schedule
+                  </CardDescription>
+                </div>
+                {displayedVerses.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleProjectVerseList(displayedVerses, 'preview')}
+                    >
+                      <Play className="h-3.5 w-3.5" /> Preview Semua
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => handleProjectVerseList(displayedVerses, 'playlist')}
+                    >
+                      <ListPlus className="h-3.5 w-3.5" /> + Schedule
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="live"
+                      onClick={() => handleProjectVerseList(displayedVerses, 'live')}
+                    >
+                      <Send className="h-3.5 w-3.5" /> Go Live
                     </Button>
                   </div>
+                )}
+              </CardHeader>
+              <CardContent className="space-y-2.5 max-h-[540px] overflow-y-auto">
+                {chapterLoading || searchLoading || aiBibleBusy ? (
+                  <div className="py-12 flex items-center justify-center gap-2 text-sm text-slate-500 dark:text-slate-400">
+                    <Loader2 className="h-4 w-4 animate-spin text-cyan-500" />
+                    Memuat teks Alkitab Terjemahan Baru...
+                  </div>
+                ) : displayedVerses.length === 0 ? (
+                  <div className="py-10 text-center space-y-2">
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
+                      Tidak ada ayat yang ditemukan. Pastikan referensi benar atau coba tombol AI Alkitab.
+                    </p>
+                  </div>
                 ) : (
-                  (searchResults ?? verses).map((v) => (
+                  displayedVerses.map((v) => (
                     <div
                       key={v.id}
                       className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3.5 space-y-2"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-display text-xs font-semibold text-cyan-400">
+                        <span className="font-display text-xs font-semibold text-cyan-700 dark:text-cyan-400">
                           {v.bookName} {v.chapter}:{v.verse} ({v.versionCode || 'TB'})
                         </span>
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-1">
                           <Button size="sm" variant="ghost" onClick={() => handleProjectVerse(v, 'preview')}>
                             <Play className="h-3.5 w-3.5" /> Preview
                           </Button>
@@ -484,19 +644,24 @@ export function BibleVoicePage() {
                 )}
 
                 {compareData.length > 0 && (
-                  <div className="rounded-xl border border-violet-500/40 bg-violet-950/15 p-4 space-y-2 mt-4">
+                  <div className="rounded-xl border border-violet-500/40 bg-violet-50 dark:bg-violet-950/20 p-4 space-y-2 mt-4">
                     <div className="flex items-center justify-between">
-                      <p className="text-xs font-semibold text-violet-300">
+                      <p className="text-xs font-semibold text-violet-800 dark:text-violet-300">
                         Perbandingan Multiversi ({compareData[0].bookName} {compareData[0].chapter}:{compareData[0].verse})
                       </p>
-                      <button onClick={() => setCompareData([])} className="text-xs text-slate-400 hover:text-white">
+                      <button
+                        onClick={() => setCompareData([])}
+                        className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                      >
                         Tutup
                       </button>
                     </div>
                     {compareData.map((c) => (
-                      <div key={c.id} className="text-xs space-y-0.5 border-t border-slate-800 pt-2">
-                        <p className="font-semibold text-cyan-300">{c.versionCode} — {c.versionName}</p>
-                        <p className="text-slate-200">{c.text}</p>
+                      <div key={c.id} className="text-xs space-y-0.5 border-t border-slate-200 dark:border-slate-800 pt-2">
+                        <p className="font-semibold text-cyan-700 dark:text-cyan-300">
+                          {c.versionCode} — {c.versionName}
+                        </p>
+                        <p className="text-slate-700 dark:text-slate-200">{c.text}</p>
                       </div>
                     ))}
                   </div>
@@ -507,19 +672,19 @@ export function BibleVoicePage() {
         </div>
       )}
 
-      {/* TAB 2: OFFLINE VOICE SEARCH */}
+      {/* TAB 2: VOICE SEARCH */}
       {activeTab === 'voice' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <Card className="lg:col-span-7">
             <CardHeader>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <CardTitle>Offline Bible Voice Search (Bahasa Indonesia)</CardTitle>
+                  <CardTitle>Pencarian Suara Alkitab (Bahasa Indonesia)</CardTitle>
                   <CardDescription>
-                    Berjalan lokal menggunakan pengenalan ucapan + SQLite FTS5 tanpa internet
+                    Ucapkan referensi ayat, rentang pasal (mis. &quot;Yohanes pasal 1 sampai 10&quot;), atau tema khotbah
                   </CardDescription>
                 </div>
-                <span className="text-xs font-medium text-emerald-400">Siap Offline</span>
+                <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 shrink-0">Siap Pakai</span>
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -536,7 +701,7 @@ export function BibleVoicePage() {
                 <select
                   value={selectedMicId}
                   onChange={(e) => setSelectedMicId(e.target.value)}
-                  className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0E111B] px-3 text-xs max-w-[240px]"
+                  className={`${selectCls} max-w-[260px]`}
                 >
                   <option value="default">Mikrofon Default Sistem</option>
                   {micDevices.map((d) => (
@@ -547,31 +712,41 @@ export function BibleVoicePage() {
                 </select>
               </div>
 
-              <div className="flex gap-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runVoiceSearchQuery(voiceTranscript);
+                }}
+                className="flex gap-2"
+              >
                 <Input
                   value={voiceTranscript}
                   onChange={(e) => setVoiceTranscript(e.target.value)}
-                  placeholder='Ketik atau ucapkan: "Yohanes tiga ayat enam belas" atau "Cari ayat tentang kasih"'
+                  placeholder='Ucapkan atau ketik: "Yohanes pasal satu sampai sepuluh" atau "Yohanes tiga ayat enam belas"'
                 />
-                <Button onClick={() => void runVoiceSearchQuery(voiceTranscript)}>Proses Suara</Button>
-              </div>
+                <Button type="submit" disabled={voiceLoading} className="whitespace-nowrap">
+                  {voiceLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  Proses Suara
+                </Button>
+              </form>
 
               {/* Quick Indonesian Voice Command Presets */}
               <div className="space-y-1.5">
-                <p className="text-xs text-slate-400">Contoh perintah suara Bahasa Indonesia:</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Contoh perintah suara Bahasa Indonesia:</p>
                 <div className="flex flex-wrap gap-1.5">
                   {[
+                    'Yohanes pasal satu sampai sepuluh',
                     'Yohanes tiga ayat enam belas',
                     'Mazmur pasal dua puluh tiga',
+                    'Yohanes 1:1-10',
                     'Cari ayat tentang kasih',
-                    'Cari ayat tentang pengharapan',
-                    'Ayat tentang kesabaran',
                     'Cari ayat tentang Tuhan sebagai gembala',
                   ].map((cmd) => (
                     <button
                       key={cmd}
+                      type="button"
                       onClick={() => void runVoiceSearchQuery(cmd)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#0B0D14] border border-slate-200 dark:border-slate-800 text-xs hover:border-cyan-500/50 transition-colors"
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#0B0D14] border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 hover:border-cyan-500/60 transition-colors"
                     >
                       &ldquo;{cmd}&rdquo;
                     </button>
@@ -582,32 +757,49 @@ export function BibleVoicePage() {
               {/* Voice Search Result */}
               {voiceResult && (
                 <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <div className="flex flex-wrap items-center justify-between text-xs text-slate-400">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span>
-                      Intent: <strong className="text-cyan-400">{voiceResult.intent}</strong>
-                      {voiceResult.parsedReference
-                        ? ` (${voiceResult.parsedReference.bookName} ${voiceResult.parsedReference.chapter}${
-                            voiceResult.parsedReference.verse ? `:${voiceResult.parsedReference.verse}` : ''
-                          })`
-                        : ''}
+                      Hasil: <strong className="text-cyan-700 dark:text-cyan-400">
+                        {voiceResult.parsedReference?.label || voiceResult.intent}
+                      </strong>{' '}
+                      ({voiceResult.verses.length} ayat)
                     </span>
-                    <span>{voiceResult.engineUsed}</span>
+                    {voiceResult.verses.length > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleProjectVerseList(voiceResult.verses, 'preview')}
+                        >
+                          Preview Semua
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="live"
+                          onClick={() => handleProjectVerseList(voiceResult.verses, 'live')}
+                        >
+                          Go Live
+                        </Button>
+                      </div>
+                    )}
                   </div>
 
                   {voiceResult.verses.length === 0 ? (
-                    <p className="text-sm text-slate-400">Tidak ada ayat yang cocok di versi terpilih.</p>
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
+                      Tidak ada ayat yang cocok di versi terpilih.
+                    </p>
                   ) : (
-                    <div className="space-y-2 max-h-[300px] overflow-y-auto">
+                    <div className="space-y-2 max-h-[320px] overflow-y-auto">
                       {voiceResult.verses.map((v) => (
                         <div
                           key={v.id}
-                          className="rounded-xl border border-slate-800 bg-[#0B0D14] p-3 flex items-start justify-between gap-3"
+                          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3 flex items-start justify-between gap-3"
                         >
-                          <div>
-                            <p className="text-xs font-semibold text-cyan-400">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-cyan-700 dark:text-cyan-400">
                               {v.bookName} {v.chapter}:{v.verse} ({v.versionCode})
                             </p>
-                            <p className="text-sm text-slate-200 mt-1">{v.text}</p>
+                            <p className="text-sm text-slate-800 dark:text-slate-200 mt-1">{v.text}</p>
                           </div>
                           <div className="flex flex-col gap-1 shrink-0">
                             <Button size="sm" variant="outline" onClick={() => handleProjectVerse(v, 'preview')}>
@@ -641,9 +833,9 @@ export function BibleVoicePage() {
                   className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3.5 space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold">{m.name}</p>
-                      <p className="text-xs text-slate-400">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{m.name}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
                         {m.engine} · {m.language} · {m.sizeMb} MB
                       </p>
                     </div>
@@ -651,18 +843,20 @@ export function BibleVoicePage() {
                       <Button
                         size="sm"
                         variant="outline"
+                        className="shrink-0"
                         onClick={async () => {
                           await api.uninstallVoiceModel(m.id);
                           setVoiceModels(await api.getVoiceModels());
                           notify(`Model ${m.name} dihapus.`);
                         }}
                       >
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> Terpasang
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> Terpasang
                       </Button>
                     ) : (
                       <Button
                         size="sm"
                         variant="secondary"
+                        className="shrink-0"
                         onClick={async () => {
                           await api.installVoiceModel(m.id);
                           setVoiceModels(await api.getVoiceModels());
@@ -673,7 +867,7 @@ export function BibleVoicePage() {
                       </Button>
                     )}
                   </div>
-                  <p className="text-xs text-slate-400">{m.description}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{m.description}</p>
                 </div>
               ))}
             </CardContent>
@@ -694,23 +888,24 @@ export function BibleVoicePage() {
               bookmarks.map((bm) => (
                 <div
                   key={bm.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#0B0D14] p-3"
+                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3"
                 >
-                  <div>
-                    <p className="text-xs font-semibold text-violet-300">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-violet-700 dark:text-violet-300">
                       {bm.bookName} {bm.chapter}:{bm.verse}
                     </p>
-                    <p className="text-sm text-slate-200 mt-0.5">{bm.text || bm.note}</p>
+                    <p className="text-sm text-slate-800 dark:text-slate-200 mt-0.5">{bm.text || bm.note}</p>
                   </div>
                   <Button
                     size="sm"
                     variant="ghost"
+                    className="shrink-0"
                     onClick={async () => {
                       await api.deleteBibleBookmark(bm.id);
                       setBookmarks(await api.getBibleBookmarks());
                     }}
                   >
-                    <Trash2 className="h-4 w-4 text-rose-400" />
+                    <Trash2 className="h-4 w-4 text-rose-500" />
                   </Button>
                 </div>
               ))
@@ -726,30 +921,35 @@ export function BibleVoicePage() {
             <CardTitle>Riwayat Pembacaan Alkitab</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
-            {history.map((h) => (
-              <button
-                key={h.id}
-                onClick={() => {
-                  setSelectedVersionId(h.versionId);
-                  setSelectedBook(h.bookName);
-                  setSelectedChapter(h.chapter);
-                  setActiveTab('reader');
-                }}
-                className="w-full text-left flex items-center justify-between p-3 rounded-xl border border-slate-800 bg-[#0B0D14] hover:border-violet-500/40"
-              >
-                <span className="text-sm font-medium">
-                  {h.bookName} Pasal {h.chapter}
-                </span>
-                <span className="text-xs text-slate-400 font-mono">
-                  {new Date(h.viewedAt).toLocaleString('id-ID')}
-                </span>
-              </button>
-            ))}
+            {history.length === 0 ? (
+              <p className="text-sm text-slate-500 py-6 text-center">Belum ada riwayat pembacaan.</p>
+            ) : (
+              history.map((h) => (
+                <button
+                  key={h.id}
+                  onClick={() => {
+                    setSelectedVersionId(h.versionId);
+                    setSelectedBook(h.bookName);
+                    setSelectedChapter(h.chapter);
+                    setSearchResults(null);
+                    setActiveTab('reader');
+                  }}
+                  className="w-full text-left flex items-center justify-between p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] hover:border-violet-500/40 transition-colors"
+                >
+                  <span className="text-sm font-medium text-slate-900 dark:text-white">
+                    {h.bookName} Pasal {h.chapter}
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                    {new Date(h.viewedAt).toLocaleString('id-ID')}
+                  </span>
+                </button>
+              ))
+            )}
           </CardContent>
         </Card>
       )}
 
-      {/* 10-Step BIBLE IMPORT WIZARD MODAL */}
+      {/* BIBLE IMPORT WIZARD MODAL */}
       <Dialog open={wizardOpen} onOpenChange={setWizardOpen}>
         <DialogContent>
           <DialogHeader>
@@ -758,19 +958,21 @@ export function BibleVoicePage() {
 
           {wizardStep === 1 && (
             <div className="space-y-4">
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 Mendukung format: USFM (.usfm/.sfm), OSIS XML, Zefania XML, JSON, CSV, dan TXT terstruktur. Impor bersifat non-destruktif (tidak menimpa versi lain).
               </p>
 
-              <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-700 p-6 cursor-pointer hover:border-violet-500 transition-colors">
-                <FileUp className="h-7 w-7 text-cyan-400 mb-2" />
+              <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 p-6 cursor-pointer hover:border-violet-500 transition-colors">
+                <FileUp className="h-7 w-7 text-cyan-500 mb-2" />
                 <span className="text-sm font-medium">Pilih File Alkitab dari Komputer</span>
                 <span className="text-xs text-slate-500 mt-1">.usfm, .xml, .json, .csv, .txt</span>
                 <input type="file" accept=".usfm,.sfm,.xml,.json,.csv,.txt" onChange={handlePickImportFile} className="hidden" />
               </label>
 
               <div className="space-y-2">
-                <label className="text-xs text-slate-400">Atau tempel teks terstruktur (contoh: &quot;Yohanes 3:16 | Karena begitu besar...&quot;)</label>
+                <label className="text-xs text-slate-500 dark:text-slate-400">
+                  Atau tempel teks terstruktur (contoh: &quot;Yohanes 3:16 | Karena begitu besar...&quot;)
+                </label>
                 <Textarea
                   rows={5}
                   value={importContent}
@@ -786,27 +988,27 @@ export function BibleVoicePage() {
 
           {wizardStep === 2 && importReport && (
             <div className="space-y-4">
-              <div className="rounded-xl border border-slate-800 bg-[#0B0D14] p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
                 <div>
-                  <p className="text-[11px] text-slate-400">Format</p>
-                  <p className="font-mono font-bold text-cyan-400 uppercase">{importReport.detectedFormat}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Format</p>
+                  <p className="font-mono font-bold text-cyan-600 dark:text-cyan-400 uppercase">{importReport.detectedFormat}</p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-slate-400">Kitab</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Kitab</p>
                   <p className="font-mono font-bold">{importReport.totalBooks}</p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-slate-400">Ayat Valid</p>
-                  <p className="font-mono font-bold text-emerald-400">{importReport.totalVerses}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Ayat Valid</p>
+                  <p className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{importReport.totalVerses}</p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-slate-400">Duplikat Ditolak</p>
-                  <p className="font-mono font-bold text-amber-400">{importReport.duplicateCount}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Duplikat Ditolak</p>
+                  <p className="font-mono font-bold text-amber-600 dark:text-amber-400">{importReport.duplicateCount}</p>
                 </div>
               </div>
 
               {importReport.missingSequenceWarnings.length > 0 && (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-3 text-xs text-amber-200 space-y-1">
+                <div className="rounded-xl border border-amber-500/40 bg-amber-50 dark:bg-amber-950/25 p-3 text-xs text-amber-800 dark:text-amber-200 space-y-1">
                   <p className="font-semibold">Peringatan Urutan Ayat:</p>
                   {importReport.missingSequenceWarnings.map((w, idx) => (
                     <p key={idx}>{w}</p>
@@ -815,9 +1017,9 @@ export function BibleVoicePage() {
               )}
 
               <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                <p className="text-xs font-medium text-slate-400">Preview Ayat Terbaca:</p>
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Preview Ayat Terbaca:</p>
                 {importReport.sampleVerses.map((sv, i) => (
-                  <p key={i} className="text-xs text-slate-200 bg-[#0B0D14] rounded-lg p-2">
+                  <p key={i} className="text-xs text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-[#0B0D14] rounded-lg p-2">
                     <strong>{sv.bookName} {sv.chapter}:{sv.verse}</strong> — {sv.text}
                   </p>
                 ))}

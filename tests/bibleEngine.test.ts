@@ -19,7 +19,7 @@ describe('Bible Engine & Indonesian Voice Search Parser', () => {
     expect(replaceIndonesianSpokenNumbers('seratus sembilan belas')).toBe('119');
   });
 
-  it('parses Indonesian Bible voice references and thematic queries', () => {
+  it('parses Indonesian Bible voice references, multi-chapter ranges, and thematic queries', () => {
     const ref1 = parseIndonesianBibleVoiceQuery('Yohanes tiga ayat enam belas');
     expect(ref1.intent).toBe('reference');
     expect(ref1.bookName).toBe('Yohanes');
@@ -31,6 +31,40 @@ describe('Bible Engine & Indonesian Voice Search Parser', () => {
     expect(ref2.bookName).toBe('Mazmur');
     expect(ref2.chapter).toBe(23);
     expect(ref2.verse).toBeUndefined();
+
+    const chRange1 = parseIndonesianBibleVoiceQuery('Yohanes pasal 1-10');
+    expect(chRange1.intent).toBe('reference');
+    expect(chRange1.bookName).toBe('Yohanes');
+    expect(chRange1.chapter).toBe(1);
+    expect(chRange1.chapterEnd).toBe(10);
+    expect(chRange1.verse).toBeUndefined();
+
+    const chRangeSpoken = parseIndonesianBibleVoiceQuery('Tampilkan Yohanes pasal satu sampai sepuluh');
+    expect(chRangeSpoken.intent).toBe('reference');
+    expect(chRangeSpoken.bookName).toBe('Yohanes');
+    expect(chRangeSpoken.chapter).toBe(1);
+    expect(chRangeSpoken.chapterEnd).toBe(10);
+
+    const verseRange = parseIndonesianBibleVoiceQuery('Yohanes pasal 1 ayat 1-10');
+    expect(verseRange.intent).toBe('reference');
+    expect(verseRange.bookName).toBe('Yohanes');
+    expect(verseRange.chapter).toBe(1);
+    expect(verseRange.verse).toBe(1);
+    expect(verseRange.verseEnd).toBe(10);
+
+    const crossChapter = parseIndonesianBibleVoiceQuery('Yohanes 1:1-2:5');
+    expect(crossChapter.intent).toBe('reference');
+    expect(crossChapter.bookName).toBe('Yohanes');
+    expect(crossChapter.chapter).toBe(1);
+    expect(crossChapter.verse).toBe(1);
+    expect(crossChapter.chapterEnd).toBe(2);
+    expect(crossChapter.verseEnd).toBe(5);
+
+    const numberedBook = parseIndonesianBibleVoiceQuery('1 Yohanes pasal 1-3');
+    expect(numberedBook.intent).toBe('reference');
+    expect(numberedBook.bookName).toBe('1 Yohanes');
+    expect(numberedBook.chapter).toBe(1);
+    expect(numberedBook.chapterEnd).toBe(3);
 
     const theme1 = parseIndonesianBibleVoiceQuery('Cari ayat tentang kasih');
     expect(theme1.intent).toBe('thematic');

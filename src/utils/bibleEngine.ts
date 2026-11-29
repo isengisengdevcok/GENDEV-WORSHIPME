@@ -124,15 +124,42 @@ export interface ParsedVoiceQuery {
   intent: 'reference' | 'thematic' | 'keyword';
   bookName?: string;
   chapter?: number;
+  chapterEnd?: number;
   verse?: number;
   verseEnd?: number;
   searchQuery: string;
 }
 
+export function formatParsedBibleRef(parsed: {
+  bookName?: string;
+  chapter?: number;
+  chapterEnd?: number;
+  verse?: number;
+  verseEnd?: number;
+}): string {
+  if (!parsed.bookName || !parsed.chapter) return '';
+  if (parsed.chapterEnd && parsed.chapterEnd > parsed.chapter) {
+    if (parsed.verse && parsed.verseEnd) {
+      return `${parsed.bookName} ${parsed.chapter}:${parsed.verse}–${parsed.chapterEnd}:${parsed.verseEnd}`;
+    }
+    return `${parsed.bookName} Pasal ${parsed.chapter}–${parsed.chapterEnd}`;
+  }
+  if (parsed.verse && parsed.verseEnd && parsed.verseEnd > parsed.verse) {
+    return `${parsed.bookName} ${parsed.chapter}:${parsed.verse}-${parsed.verseEnd}`;
+  }
+  if (parsed.verse) {
+    return `${parsed.bookName} ${parsed.chapter}:${parsed.verse}`;
+  }
+  return `${parsed.bookName} Pasal ${parsed.chapter}`;
+}
+
 /**
- * Parses Indonesian voice/text commands such as:
- * - "Yohanes tiga ayat enam belas"
- * - "Mazmur 23:1-6"
+ * Parses Indonesian voice/text/AI Bible commands such as:
+ * - "Yohanes pasal 1-10" / "Yohanes pasal satu sampai sepuluh" / "Yohanes 1-10"
+ * - "Tampilkan Yohanes pasal 1-10" / "Buka kitab Yohanes 1 sampai 10"
+ * - "Yohanes tiga ayat enam belas" / "Yohanes 3:16"
+ * - "Yohanes pasal 1 ayat 1-10" / "Mazmur 23:1-6"
+ * - "Yohanes 1:1 - 2:5" / "Yohanes pasal 1 ayat 1 sampai pasal 2 ayat 5"
  * - "Mazmur pasal dua puluh tiga"
  * - "Cari ayat tentang kasih"
  * - "Ayat tentang Tuhan sebagai gembala"
@@ -141,8 +168,8 @@ export function parseIndonesianBibleVoiceQuery(transcript: string): ParsedVoiceQ
   const cleaned = transcript.trim();
   const lower = cleaned.toLowerCase();
 
-  // Check thematic prefix first
-  const thematicMatch = lower.match(/(?:cari\s+)?(?:ayat\s+)?(?:tentang|mengenai|soal)\s+(.+)/i);
+  // Check thematic prefix first (e.g. "cari ayat tentang kasih")
+  const thematicMatch = lower.match(/(?:cari\s+|carikan\s+|tampilkan\s+)?(?:ayat\s+)?(?:tentang|mengenai|soal)\s+(.+)/i);
   if (thematicMatch) {
     const topic = thematicMatch[1].replace(/[.?!"']/g, '').trim();
     return {
@@ -151,40 +178,139 @@ export function parseIndonesianBibleVoiceQuery(transcript: string): ParsedVoiceQ
     };
   }
 
-  // Normalize spoken Indonesian numbers & range connectors
+  // Normalize spoken Indonesian numbers, unicode dashes, range connectors, and pasal/ayat markers
   const normalized = replaceIndonesianSpokenNumbers(lower)
-    .replace(/\bpasal\b/g, ' ')
-    .replace(/\bayat\b/g, ':')
-    .replace(/\b(?:sampai|hingga|s\/d)\b/g, '-')
+    .replace(/[–—]/g, '-')
+    .replace(/\b(?:sampai\s+dengan|sampai|hingga|s\/d|s\.d\.|sd)\b/g, '-')
+    .replace(/\b(?:pasal|psl\.?|ps\.?|bab|chapter)\b/g, ' pasal ')
+    .replace(/\b(?:ayat|ay\.?|verse)\b/g, ':')
+    .replace(/(\d)\s+ke\s+(\d)/g, '$1-$2')
     .replace(/\s*:\s*/g, ':')
     .replace(/\s*-\s*/g, '-')
-    .replace(/[.,!?]/g, ' ')
+    .replace(/[.,!?()[\]"]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Match book + chapter + optional verse + optional verseEnd (e.g. "yohanes 3:16", "mazmur 23:1-6", "1 korintus 13:4")
-  const sortedBooks = [...BIBLE_BOOKS].sort((a, b) => b.nameId.length - a.nameId.length);
-  for (const book of sortedBooks) {
-    const candidates = [book.nameId.toLowerCase(), book.nameEn.toLowerCase(), ...book.aliases];
-    for (const alias of candidates) {
-      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(`^${escaped}\\s+(\\d+)(?:[:\\s]+(\\d+)(?:-(\\d+))?)?$`, 'i');
-      const m = normalized.match(regex);
-      if (m) {
-        return {
-          intent: 'reference',
-          bookName: book.nameId,
-          chapter: Number(m[1]),
-          verse: m[2] ? Number(m[2]) : undefined,
-          verseEnd: m[3] ? Number(m[3]) : undefined,
-          searchQuery: cleaned,
-        };
-      }
+  // Build candidate alias entries sorted by alias length DESC so "1 yohanes" always beats "yohanes"
+  const aliasEntries: Array<{ alias: string; book: BibleBookMeta }> = [];
+  for (const book of BIBLE_BOOKS) {
+    const uniqueAliases = new Set([book.nameId.toLowerCase(), book.nameEn.toLowerCase(), ...book.aliases.map((a) => a.toLowerCase())]);
+    for (const alias of uniqueAliases) {
+      aliasEntries.push({ alias, book });
+    }
+  }
+  aliasEntries.sort((a, b) => b.alias.length - a.alias.length);
+
+  const clampChapter = (book: BibleBookMeta, ch: number) => Math.min(book.chapters, Math.max(1, ch));
+
+  // Try matching book + structured reference anywhere in the normalized command
+  // (works for "Yohanes pasal 1-10", "Tampilkan Yohanes pasal 1-10 TB", "Buka 1 Korintus 13:1-8", etc.)
+  for (const { alias, book } of aliasEntries) {
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const bookBoundary = `(?:^|\\s)${escaped}\\s+`;
+
+    // Pattern A: Cross-chapter verse range: "Yohanes 1:1-2:5" or "Yohanes pasal 1:1-pasal 2:5"
+    const crossChapterRegex = new RegExp(
+      `${bookBoundary}(?:pasal\\s+)?(\\d+):(\\d+)-(?:pasal\\s+)?(\\d+):(\\d+)(?:\\s|$)`,
+      'i'
+    );
+    const mCross = normalized.match(crossChapterRegex);
+    if (mCross) {
+      const chStart = clampChapter(book, Number(mCross[1]));
+      const chEnd = clampChapter(book, Number(mCross[3]));
+      return {
+        intent: 'reference',
+        bookName: book.nameId,
+        chapter: Math.min(chStart, chEnd),
+        chapterEnd: Math.max(chStart, chEnd),
+        verse: Number(mCross[2]),
+        verseEnd: Number(mCross[4]),
+        searchQuery: cleaned,
+      };
+    }
+
+    // Pattern B: Explicit chapter + verse or verse range using ":" (or spoken "ayat"):
+    // e.g. "Yohanes 3:16", "Yohanes pasal 1:1-10", "Mazmur 23:1-6"
+    const verseRangeRegex = new RegExp(
+      `${bookBoundary}(?:pasal\\s+)?(\\d+):(\\d+)(?:-(\\d+))?(?:\\s|$)`,
+      'i'
+    );
+    const mVerse = normalized.match(verseRangeRegex);
+    if (mVerse) {
+      const ch = clampChapter(book, Number(mVerse[1]));
+      const vStart = Number(mVerse[2]);
+      const vEnd = mVerse[3] ? Number(mVerse[3]) : undefined;
+      return {
+        intent: 'reference',
+        bookName: book.nameId,
+        chapter: ch,
+        verse: vEnd !== undefined ? Math.min(vStart, vEnd) : vStart,
+        verseEnd: vEnd !== undefined ? Math.max(vStart, vEnd) : undefined,
+        searchQuery: cleaned,
+      };
+    }
+
+    // Pattern C: Chapter range (NO colon/ayat):
+    // e.g. "Yohanes pasal 1-10", "Yohanes pasal 1-pasal 10", "Yohanes 1-10", "Yohanes pasal satu sampai sepuluh"
+    const chapterRangeRegex = new RegExp(
+      `${bookBoundary}(?:pasal\\s+)?(\\d+)-(?:pasal\\s+)?(\\d+)(?:\\s|$)`,
+      'i'
+    );
+    const mChapRange = normalized.match(chapterRangeRegex);
+    if (mChapRange) {
+      const ch1 = clampChapter(book, Number(mChapRange[1]));
+      const ch2 = clampChapter(book, Number(mChapRange[2]));
+      const startCh = Math.min(ch1, ch2);
+      const endCh = Math.max(ch1, ch2);
+      return {
+        intent: 'reference',
+        bookName: book.nameId,
+        chapter: startCh,
+        chapterEnd: endCh > startCh ? endCh : undefined,
+        searchQuery: cleaned,
+      };
+    }
+
+    // Pattern D: Space-separated chapter + verse + optional verseEnd:
+    // e.g. "Yohanes 3 16", "Mazmur 23 1-6" (only when NOT preceded by "pasal X-")
+    const spaceVerseRegex = new RegExp(
+      `${bookBoundary}(?:pasal\\s+)?(\\d+)\\s+(\\d+)(?:-(\\d+))?(?:\\s|$)`,
+      'i'
+    );
+    const mSpaceVerse = normalized.match(spaceVerseRegex);
+    if (mSpaceVerse) {
+      const ch = clampChapter(book, Number(mSpaceVerse[1]));
+      const vStart = Number(mSpaceVerse[2]);
+      const vEnd = mSpaceVerse[3] ? Number(mSpaceVerse[3]) : undefined;
+      return {
+        intent: 'reference',
+        bookName: book.nameId,
+        chapter: ch,
+        verse: vEnd !== undefined ? Math.min(vStart, vEnd) : vStart,
+        verseEnd: vEnd !== undefined ? Math.max(vStart, vEnd) : undefined,
+        searchQuery: cleaned,
+      };
+    }
+
+    // Pattern E: Whole single chapter:
+    // e.g. "Yohanes pasal 3", "Mazmur 23", "Tampilkan Yohanes 1"
+    const singleChapRegex = new RegExp(`${bookBoundary}(?:pasal\\s+)?(\\d+)(?:\\s|$)`, 'i');
+    const mChap = normalized.match(singleChapRegex);
+    if (mChap) {
+      const ch = clampChapter(book, Number(mChap[1]));
+      return {
+        intent: 'reference',
+        bookName: book.nameId,
+        chapter: ch,
+        searchQuery: cleaned,
+      };
     }
   }
 
   // Fallback keyword search
-  const stripped = lower.replace(/^(cari|carikan|tampilkan|buka)\s+(ayat\s+)?/i, '').trim();
+  const stripped = lower
+    .replace(/^(?:tolong|silakan|coba)?\s*(?:cari|carikan|tampilkan|tayangkan|buka|bacakan|baca)\s+(?:ayat\s+|alkitab\s+)?/i, '')
+    .trim();
   return {
     intent: 'keyword',
     searchQuery: stripped || cleaned,

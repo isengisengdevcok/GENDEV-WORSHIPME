@@ -308,8 +308,20 @@ export const api = {
       suggestedCategory?: string;
       suggestedNotes?: string;
       formattedLyrics?: string;
+      removedDuplicates?: number;
       matches?: Array<{ songId: string; title: string; reason: string }>;
     }>('/api/ai/lyrics-assist', { method: 'POST', body: JSON.stringify(payload) }),
+  searchSongLyricsOnline: (payload: { query: string; artist?: string }) =>
+    request<{
+      offlineFallback: boolean;
+      title: string;
+      artist: string;
+      category: string;
+      theme: string;
+      rawLyrics: string;
+      removedDuplicates: number;
+      sources: Array<{ title: string; url: string }>;
+    }>('/api/ai/lyrics-online-search', { method: 'POST', body: JSON.stringify(payload) }),
   generateFreeBackdrop: (payload: { prompt: string; title?: string; mood?: string }) =>
     request<{
       id: string;
@@ -349,6 +361,35 @@ export const api = {
       theme: string;
       items: WorshipService['items'];
     }>('/api/ai/liturgy-build', { method: 'POST', body: JSON.stringify({ theme, serviceTitle }) }),
+  autoStyleSlide: (payload: { title: string; text: string; itemType?: string }) =>
+    request<{
+      offlineFallback: boolean;
+      backgroundUrl: string;
+      designNote: string;
+      typography: {
+        fontFamily: string;
+        fontWeight: number;
+        maxFontSize: number;
+        manualFontSize: null;
+        textColor: string;
+        textAlign: 'left' | 'center' | 'right';
+        verticalAlign: 'top' | 'middle' | 'bottom';
+        textShadow: boolean;
+        textOutline: boolean;
+        backgroundOverlayOpacity: number;
+      };
+    }>('/api/ai/auto-style', { method: 'POST', body: JSON.stringify(payload) }),
+  runAiQuickCommand: (prompt: string) =>
+    request<{
+      offlineFallback: boolean;
+      actionType: 'slides';
+      itemType: 'sermon' | 'announcement' | 'bible' | 'song';
+      title: string;
+      summary: string;
+      shortAlert?: string;
+      backgroundUrl: string;
+      slides: SlideContent[];
+    }>('/api/ai/quick-command', { method: 'POST', body: JSON.stringify({ prompt }) }),
 
   // Settings & Backup
   getSettings: () => request<AppSettings>('/api/settings'),

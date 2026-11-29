@@ -231,7 +231,10 @@ export interface VoiceSearchResult {
   parsedReference?: {
     bookName: string;
     chapter: number;
+    chapterEnd?: number;
     verse?: number;
+    verseEnd?: number;
+    label?: string;
   };
   verses: BibleVerse[];
   engineUsed: string;

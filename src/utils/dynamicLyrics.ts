@@ -61,6 +61,115 @@ export function splitLineAtWordBoundary(line: string, maxChars: number): string[
   return chunks;
 }
 
+function isGuitarChordLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  // Matches lines consisting solely of guitar chords like "C  G/B  Am7  Fmaj7  Dm7  G"
+  const tokens = trimmed.split(/\s+/);
+  if (tokens.length === 0) return false;
+  const chordToken = /^[A-G](#|b)?(m|maj|min|dim|aug|sus|add)?\d*(\/[A-G](#|b)?)?$/i;
+  return tokens.every((tok) => chordToken.test(tok.replace(/[()|[\]-]/g, '')) && tok.replace(/[()|[\]-]/g, '').length > 0);
+}
+
+function normalizeForDedup(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/\b\d+\s*x\b|\(\s*\d+\s*x\s*\)|x\s*\d+\b/gi, '')
+    .replace(/[^a-z0-9\s]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Deduplicates song lyrics so repeated sections (e.g. repeated Chorus/Reff/Bait/Bridge),
+ * chord-only lines, and consecutive identical lines never repeat in projection slides.
+ */
+export function deduplicateSongLyrics(rawLyrics: string): {
+  cleanedLyrics: string;
+  removedSections: number;
+  removedLines: number;
+} {
+  const lines = rawLyrics.replace(/\r\n/g, '\n').split('\n');
+  const sections: Array<{ label: string; lines: string[] }> = [];
+
+  let currentLabel = 'Bait 1';
+  let currentLines: string[] = [];
+  let verseCounter = 1;
+  let removedLines = 0;
+
+  const pushCurrent = () => {
+    const dedupedLines: string[] = [];
+    let prevNorm = '';
+    for (const raw of currentLines) {
+      const cleanedLine = raw
+        .replace(/\[[A-G](#|b)?(m|maj|min|dim|aug|sus|add)?\d*(\/[A-G](#|b)?)?\]/gi, '')
+        .replace(/\(\s*\d+\s*x\s*\)|\(\s*x\s*\d+\s*\)/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!cleanedLine || isGuitarChordLine(cleanedLine)) {
+        removedLines += 1;
+        continue;
+      }
+      if (/^(?:intro|musik|interlude|solo|outro\s*musik|ulangi\s+reff|kembali\s+ke\s+reff|back\s+to\s+chorus)\s*:?$/i.test(cleanedLine)) {
+        removedLines += 1;
+        continue;
+      }
+      const norm = normalizeForDedup(cleanedLine);
+      if (!norm) continue;
+      if (norm === prevNorm) {
+        removedLines += 1;
+        continue;
+      }
+      dedupedLines.push(cleanedLine);
+      prevNorm = norm;
+    }
+    if (dedupedLines.length > 0) {
+      sections.push({ label: currentLabel, lines: dedupedLines });
+    }
+    currentLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const headerMatch =
+      line.match(/^\[([^\]]+)\]$/) ||
+      line.match(/^(Bait\s*\d*|Verse\s*\d*|Chorus\s*\d*|Reff\s*\d*|Bridge\s*\d*|Pre-Chorus\s*\d*|Outro)\s*:?$/i);
+    if (headerMatch) {
+      pushCurrent();
+      currentLabel = headerMatch[1].trim();
+      continue;
+    }
+    if (line === '') {
+      if (currentLines.length > 0) {
+        pushCurrent();
+        verseCounter += 1;
+        currentLabel = `Bait ${verseCounter}`;
+      }
+      continue;
+    }
+    currentLines.push(line);
+  }
+  pushCurrent();
+
+  const seenBodies = new Set<string>();
+  const uniqueSections: Array<{ label: string; lines: string[] }> = [];
+  let removedSections = 0;
+
+  for (const sec of sections) {
+    const bodyKey = normalizeForDedup(sec.lines.join(' '));
+    if (!bodyKey) continue;
+    if (seenBodies.has(bodyKey)) {
+      removedSections += 1;
+      continue;
+    }
+    seenBodies.add(bodyKey);
+    uniqueSections.push(sec);
+  }
+
+  const cleanedLyrics = uniqueSections.map((s) => `[${s.label}]\n${s.lines.join('\n')}`).join('\n\n');
+  return { cleanedLyrics, removedSections, removedLines };
+}
+
 /**
  * Auto Slide Generator: parses raw lyrics with [Bait 1], [Chorus], [Bridge], etc.
  * and creates slides optimized for Single Line, Double Line, Paragraph, or Progressive mode.

@@ -114,7 +114,20 @@ export function createPresentationHub(httpServer: HttpServer, db: DatabaseSync):
     }
   };
 
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+  const wss = new WebSocketServer({ noServer: true });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    try {
+      const pathname = new URL(request.url || '/', 'http://localhost').pathname;
+      if (pathname === '/ws') {
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          wss.emit('connection', ws, request);
+        });
+      }
+    } catch {
+      // Ignore malformed upgrade URLs
+    }
+  });
 
   const broadcast = (event: string, payload: unknown) => {
     const msg = JSON.stringify({ event, payload, ts: Date.now() });

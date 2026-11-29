@@ -10,11 +10,13 @@ import { DEFAULT_SETTINGS, hashToken } from './db.js';
 import { generateSlidesFromLyrics } from '../src/utils/dynamicLyrics.js';
 import {
   BIBLE_BOOKS,
+  formatParsedBibleRef,
   parseAndValidateBibleImport,
   parseIndonesianBibleVoiceQuery,
 } from '../src/utils/bibleEngine.js';
 import {
   ensureChapterCachedFromAlkitabApi,
+  resolveBibleReferenceFromDbOrApi,
   syncEntireBookFromAlkitabApi,
 } from './alkitabApi.js';
 import type { AppSettings, PlaylistItem } from '../src/types/index.js';
@@ -376,63 +378,11 @@ export function createApiRouter(db: DatabaseSync, hub: PresentationHub): express
     let rows: Array<Record<string, unknown>> = [];
 
     if (parsed.intent === 'reference' && parsed.bookName && parsed.chapter) {
-      const refBookName = parsed.bookName;
-      const refChapter = parsed.chapter;
-      const refVerse = parsed.verse;
-      const refVerseEnd = parsed.verseEnd;
-
-      const queryRefRows = () => {
-        if (refVerse && refVerseEnd && refVerseEnd >= refVerse) {
-          return db
-            .prepare(
-              `SELECT bv.*, ver.code as version_code FROM bible_verses bv
-               JOIN bible_versions ver ON bv.version_id = ver.id
-               WHERE (? = '' OR bv.version_id = ?) AND bv.book_name = ? AND bv.chapter = ? AND bv.verse BETWEEN ? AND ?
-               ORDER BY bv.verse ASC`
-            )
-            .all(versionId, versionId, refBookName, refChapter, refVerse, refVerseEnd) as Array<
-            Record<string, unknown>
-          >;
-        }
-        if (refVerse) {
-          return db
-            .prepare(
-              `SELECT bv.*, ver.code as version_code FROM bible_verses bv
-               JOIN bible_versions ver ON bv.version_id = ver.id
-               WHERE (? = '' OR bv.version_id = ?) AND bv.book_name = ? AND bv.chapter = ? AND bv.verse = ?
-               ORDER BY bv.verse ASC`
-            )
-            .all(versionId, versionId, refBookName, refChapter, refVerse) as Array<Record<string, unknown>>;
-        }
-        return db
-          .prepare(
-            `SELECT bv.*, ver.code as version_code FROM bible_verses bv
-             JOIN bible_versions ver ON bv.version_id = ver.id
-             WHERE (? = '' OR bv.version_id = ?) AND bv.book_name = ? AND bv.chapter = ?
-             ORDER BY bv.verse ASC`
-          )
-          .all(versionId, versionId, refBookName, refChapter) as Array<Record<string, unknown>>;
-      };
-
-      const needsFullChapter = !refVerse;
-      rows = needsFullChapter ? [] : queryRefRows();
-      const expectedRangeCount =
-        refVerse && refVerseEnd && refVerseEnd >= refVerse ? refVerseEnd - refVerse + 1 : 1;
-
-      if (needsFullChapter || rows.length < expectedRangeCount) {
-        const synced = await ensureChapterCachedFromAlkitabApi(
-          db,
-          versionId || 'tb-id',
-          refBookName,
-          refChapter
-        );
-        if (synced || rows.length === 0) {
-          rows = queryRefRows();
-        }
-      }
+      const resolved = await resolveBibleReferenceFromDbOrApi(db, parsed, versionId);
+      rows = resolved.rows as unknown as Array<Record<string, unknown>>;
     }
 
-    if (rows.length === 0) {
+    if (rows.length === 0 && parsed.intent !== 'reference') {
       const tokens = parsed.searchQuery
         .replace(/[^\w\s-]/g, ' ')
         .split(/\s+/)
@@ -644,7 +594,9 @@ export function createApiRouter(db: DatabaseSync, hub: PresentationHub): express
       res.status(404).json({ error: 'Model suara tidak ditemukan.' });
       return;
     }
-    const localDir = path.resolve(process.cwd(), 'data/models');
+    const localDir = process.env.VITEST
+      ? path.join(os.tmpdir(), 'gendev-worshipme-test-models')
+      : path.resolve(process.cwd(), 'data/models');
     fs.mkdirSync(localDir, { recursive: true });
     const manifestPath = path.join(localDir, `${id}.manifest.json`);
     const now = new Date().toISOString();
@@ -673,62 +625,11 @@ export function createApiRouter(db: DatabaseSync, hub: PresentationHub): express
     let rows: Array<Record<string, unknown>> = [];
 
     if (parsed.intent === 'reference' && parsed.bookName && parsed.chapter) {
-      const refBookName = parsed.bookName;
-      const refChapter = parsed.chapter;
-      const refVerse = parsed.verse;
-      const refVerseEnd = parsed.verseEnd;
-
-      const queryVoiceRefRows = () => {
-        if (refVerse && refVerseEnd && refVerseEnd >= refVerse) {
-          return db
-            .prepare(
-              `SELECT bv.*, ver.code as version_code FROM bible_verses bv
-               JOIN bible_versions ver ON bv.version_id = ver.id
-               WHERE bv.version_id = ? AND bv.book_name = ? AND bv.chapter = ? AND bv.verse BETWEEN ? AND ?
-               ORDER BY bv.verse ASC`
-            )
-            .all(String(versionId), refBookName, refChapter, refVerse, refVerseEnd) as Array<
-            Record<string, unknown>
-          >;
-        }
-        if (refVerse) {
-          return db
-            .prepare(
-              `SELECT bv.*, ver.code as version_code FROM bible_verses bv
-               JOIN bible_versions ver ON bv.version_id = ver.id
-               WHERE bv.version_id = ? AND bv.book_name = ? AND bv.chapter = ? AND bv.verse = ?`
-            )
-            .all(String(versionId), refBookName, refChapter, refVerse) as Array<Record<string, unknown>>;
-        }
-        return db
-          .prepare(
-            `SELECT bv.*, ver.code as version_code FROM bible_verses bv
-             JOIN bible_versions ver ON bv.version_id = ver.id
-             WHERE bv.version_id = ? AND bv.book_name = ? AND bv.chapter = ?
-             ORDER BY bv.verse ASC`
-          )
-          .all(String(versionId), refBookName, refChapter) as Array<Record<string, unknown>>;
-      };
-
-      const needsFullChapter = !refVerse;
-      rows = needsFullChapter ? [] : queryVoiceRefRows();
-      const expectedRangeCount =
-        refVerse && refVerseEnd && refVerseEnd >= refVerse ? refVerseEnd - refVerse + 1 : 1;
-
-      if (needsFullChapter || rows.length < expectedRangeCount) {
-        const synced = await ensureChapterCachedFromAlkitabApi(
-          db,
-          String(versionId),
-          refBookName,
-          refChapter
-        );
-        if (synced || rows.length === 0) {
-          rows = queryVoiceRefRows();
-        }
-      }
+      const resolved = await resolveBibleReferenceFromDbOrApi(db, parsed, String(versionId));
+      rows = resolved.rows as unknown as Array<Record<string, unknown>>;
     }
 
-    if (rows.length === 0) {
+    if (rows.length === 0 && parsed.intent !== 'reference') {
       const stopWords = new Set(['tentang', 'mengenai', 'sebagai', 'untuk', 'yang', 'dalam', 'ayat', 'cari']);
       const tokens = parsed.searchQuery
         .toLowerCase()
@@ -769,9 +670,17 @@ export function createApiRouter(db: DatabaseSync, hub: PresentationHub): express
     res.json({
       transcript,
       intent: parsed.intent,
-      parsedReference: parsed.bookName
-        ? { bookName: parsed.bookName, chapter: parsed.chapter, verse: parsed.verse }
-        : undefined,
+      parsedReference:
+        parsed.bookName && parsed.chapter
+          ? {
+              bookName: parsed.bookName,
+              chapter: parsed.chapter,
+              chapterEnd: parsed.chapterEnd,
+              verse: parsed.verse,
+              verseEnd: parsed.verseEnd,
+              label: formatParsedBibleRef(parsed),
+            }
+          : undefined,
       verses: rows.map((r) => ({
         id: r.id,
         versionId: r.version_id,

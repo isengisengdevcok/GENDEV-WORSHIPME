@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -307,31 +307,36 @@ describe('GENDEV WORSHIPME Server & SQLite Integration', () => {
   });
 
   it('transcodes generated images to .webp and videos to .webm cleanly via FFmpeg', async () => {
-    const tmpPng = path.join(os.tmpdir(), `test-worshipme-${Date.now()}.png`);
-    const tmpMp4 = path.join(os.tmpdir(), `test-worshipme-${Date.now()}.mp4`);
-    try {
-      execFileSync(
-        resolveFfmpegBinary(),
-        ['-y', '-f', 'lavfi', '-i', 'color=c=purple:s=64x36:d=1', '-frames:v', '1', tmpPng],
-        { stdio: 'ignore' }
-      );
-      const pngBuf = fs.readFileSync(tmpPng);
-      const webpBuf = await convertImageBufferToWebp(pngBuf, 'png');
-      expect(isWebpBuffer(webpBuf)).toBe(true);
+    const ffmpegBin = resolveFfmpegBinary();
+    const hasFfmpeg = spawnSync(ffmpegBin, ['-version'], { stdio: 'ignore' }).status === 0;
 
-      // Idempotent if already WebP
-      const webpAgain = await convertImageBufferToWebp(webpBuf, 'webp');
-      expect(webpAgain.equals(webpBuf)).toBe(true);
+    if (hasFfmpeg) {
+      const tmpPng = path.join(os.tmpdir(), `test-worshipme-${Date.now()}.png`);
+      const tmpMp4 = path.join(os.tmpdir(), `test-worshipme-${Date.now()}.mp4`);
+      try {
+        execFileSync(
+          ffmpegBin,
+          ['-y', '-f', 'lavfi', '-i', 'color=c=purple:s=64x36:d=1', '-frames:v', '1', tmpPng],
+          { stdio: 'ignore' }
+        );
+        const pngBuf = fs.readFileSync(tmpPng);
+        const webpBuf = await convertImageBufferToWebp(pngBuf, 'png');
+        expect(isWebpBuffer(webpBuf)).toBe(true);
 
-      execFileSync(resolveFfmpegBinary(), ['-y', '-f', 'lavfi', '-i', 'color=c=navy:s=160x90:d=0.5', tmpMp4], {
-        stdio: 'ignore',
-      });
-      const mp4Buf = fs.readFileSync(tmpMp4);
-      const webmBuf = await convertVideoBufferToWebm(mp4Buf, 'mp4', 'video/mp4');
-      expect(isWebmBuffer(webmBuf)).toBe(true);
-    } finally {
-      fs.rmSync(tmpPng, { force: true });
-      fs.rmSync(tmpMp4, { force: true });
+        // Idempotent if already WebP
+        const webpAgain = await convertImageBufferToWebp(webpBuf, 'webp');
+        expect(webpAgain.equals(webpBuf)).toBe(true);
+
+        execFileSync(ffmpegBin, ['-y', '-f', 'lavfi', '-i', 'color=c=navy:s=160x90:d=0.5', tmpMp4], {
+          stdio: 'ignore',
+        });
+        const mp4Buf = fs.readFileSync(tmpMp4);
+        const webmBuf = await convertVideoBufferToWebm(mp4Buf, 'mp4', 'video/mp4');
+        expect(isWebmBuffer(webmBuf)).toBe(true);
+      } finally {
+        fs.rmSync(tmpPng, { force: true });
+        fs.rmSync(tmpMp4, { force: true });
+      }
     }
 
     const badImg = await api('/api/ai/generate-image', { method: 'POST', body: JSON.stringify({}) });
@@ -391,5 +396,73 @@ describe('GENDEV WORSHIPME Server & SQLite Integration', () => {
     });
     expect(bg.status).toBe(201);
     expect(bg.json.url).toMatch(/^\/generated\/ai_backdrop_.*\.svg$/);
+
+    const autoStyle = await api('/api/ai/auto-style', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'Bagaikan Bahtera',
+        text: 'Kasih setia-Mu takkan pernah beranjak',
+        itemType: 'song',
+      }),
+    });
+    expect(autoStyle.status).toBe(200);
+    expect(autoStyle.json.backgroundUrl).toMatch(/^\/generated\/ai_style_.*\.svg$/);
+    expect(typeof autoStyle.json.typography.fontFamily).toBe('string');
+
+    const quickCmd = await api('/api/ai/quick-command', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'Yohanes 3:16' }),
+    });
+    expect(quickCmd.status).toBe(200);
+    expect(quickCmd.json.itemType).toBe('bible');
+    expect(quickCmd.json.slides.length).toBe(1);
+    expect(quickCmd.json.slides[0].text).toContain('Karena begitu besar kasih Allah');
+
+    // Multi-chapter Bible import + search via manual, voice, and AI Alkitab
+    const multiChapterSample = [
+      'Yohanes 1:1 | Pada mulanya adalah Firman.',
+      'Yohanes 2:1 | Pada hari ketiga ada perkawinan di Kana.',
+      'Yohanes 3:16 | Karena begitu besar kasih Allah akan dunia ini.',
+    ].join('\n');
+    const imp = await api('/api/bible/import/commit', {
+      method: 'POST',
+      body: JSON.stringify({
+        filename: 'yohanes_test.txt',
+        content: multiChapterSample,
+        code: 'TB-MULTI',
+        name: 'TB Multi Test',
+        language: 'Indonesia',
+      }),
+    });
+    expect(imp.status).toBe(201);
+    const multiVerId = imp.json.versionId as string;
+
+    const multiManual = await api(`/api/bible/search?q=${encodeURIComponent('Yohanes pasal 1-3')}&versionId=${multiVerId}`);
+    expect(multiManual.status).toBe(200);
+    expect(multiManual.json.map((v: { chapter: number }) => v.chapter)).toEqual([1, 2, 3]);
+
+    const multiVoice = await api('/api/voice/search', {
+      method: 'POST',
+      body: JSON.stringify({ transcript: 'Yohanes pasal satu sampai tiga', versionId: multiVerId }),
+    });
+    expect(multiVoice.status).toBe(200);
+    expect(multiVoice.json.parsedReference.chapter).toBe(1);
+    expect(multiVoice.json.parsedReference.chapterEnd).toBe(3);
+    expect(multiVoice.json.verses.map((v: { chapter: number }) => v.chapter)).toEqual([1, 2, 3]);
+
+    const multiAi = await api('/api/ai/bible-assist', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'Yohanes pasal 1-3', versionId: multiVerId }),
+    });
+    expect(multiAi.status).toBe(200);
+    expect(multiAi.json.verses.map((v: { chapter: number }) => v.chapter)).toEqual([1, 2, 3]);
+
+    await api(`/api/bible/versions/${multiVerId}`, { method: 'DELETE' });
+
+    const badOnlineLyrics = await api('/api/ai/lyrics-online-search', {
+      method: 'POST',
+      body: JSON.stringify({ query: '' }),
+    });
+    expect(badOnlineLyrics.status).toBe(400);
   });
 });
