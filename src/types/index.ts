@@ -328,14 +328,26 @@ export interface GeminiModelInfo {
   inputTokenLimit: number | null;
   outputTokenLimit: number | null;
   supportsGenerateContent: boolean;
+  isFreeTier?: boolean;
 }
 
 export interface GeminiModelsResponse {
   configured: boolean;
+  freeOnly?: boolean;
+  source?: 'live' | 'catalog';
   activeModel: string;
   total: number;
   models: GeminiModelInfo[];
   message?: string;
+}
+
+export interface GeminiConnectionTestResponse {
+  ok: boolean;
+  configured: boolean;
+  activeModel: string;
+  latencyMs: number;
+  replyPreview?: string;
+  message: string;
 }
 
 export type AiChatMode = 'auto' | 'lyrics' | 'bible' | 'sermon' | 'announcement' | 'backdrop' | 'general';

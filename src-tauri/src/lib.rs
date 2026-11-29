@@ -15,11 +15,27 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let app_dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&app_dir)?;
-            let db_path = app_dir.join("worshipme.db");
-            let conn = database::init_database(&db_path)?;
-            app.manage(database::DbState(std::sync::Mutex::new(conn)));
+            let conn_result = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
+                .and_then(|app_dir| {
+                    std::fs::create_dir_all(&app_dir)?;
+                    let db_path = app_dir.join("worshipme.db");
+                    database::init_database(&db_path)
+                });
+
+            match conn_result {
+                Ok(conn) => {
+                    app.manage(database::DbState(std::sync::Mutex::new(conn)));
+                }
+                Err(err) => {
+                    eprintln!("Warning: disk SQLite init failed ({err}); falling back to in-memory SQLite.");
+                    if let Ok(mem_conn) = rusqlite::Connection::open_in_memory() {
+                        app.manage(database::DbState(std::sync::Mutex::new(mem_conn)));
+                    }
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

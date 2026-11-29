@@ -21,19 +21,48 @@ import type {
   WorshipService,
 } from '@/src/types';
 
+import { handleDesktopLocalRequest } from './desktopLocalBackend';
+import { isTauriDesktop } from './platform';
+
+function isStandaloneDesktopOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  const { protocol, hostname } = window.location;
+  if (protocol === 'tauri:' || protocol === 'file:') return true;
+  if (hostname === 'tauri.localhost' || hostname.endsWith('.tauri.localhost')) return true;
+  return isTauriDesktop() && hostname !== 'localhost' && hostname !== '127.0.0.1';
+}
+
+let useDesktopFallback = false;
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+  if (useDesktopFallback || isStandaloneDesktopOrigin()) {
+    return handleDesktopLocalRequest<T>(url, init);
   }
-  return data as T;
+  try {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      useDesktopFallback = true;
+      return handleDesktopLocalRequest<T>(url, init);
+    }
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    return data as T;
+  } catch (err) {
+    if (err instanceof TypeError) {
+      useDesktopFallback = true;
+      return handleDesktopLocalRequest<T>(url, init);
+    }
+    throw err;
+  }
 }
 
 export const api = {
@@ -218,6 +247,11 @@ export const api = {
     history?: Array<{ role: 'user' | 'assistant'; text: string }>;
   }) => request<AiChatResponse>('/api/ai/chat', { method: 'POST', body: JSON.stringify(payload) }),
   getGeminiModels: () => request<GeminiModelsResponse>('/api/ai/models'),
+  testGeminiConnection: (model?: string) =>
+    request<import('@/src/types').GeminiConnectionTestResponse>('/api/ai/test-connection', {
+      method: 'POST',
+      body: JSON.stringify(model ? { model } : {}),
+    }),
   setActiveGeminiModel: (model: string) =>
     request<{ ok: boolean; activeModel: string }>('/api/ai/active-model', {
       method: 'POST',

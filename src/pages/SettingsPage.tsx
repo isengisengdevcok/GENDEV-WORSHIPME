@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Download, HardDrive, MessageSquare, Monitor, Save, Upload } from 'lucide-react';
+import { Download, HardDrive, MessageSquare, Monitor, Save, Sparkles, Upload } from 'lucide-react';
 import { api } from '@/src/services/api';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
 import { getAvailableMonitors, type DisplayMonitorInfo } from '@/src/services/platform';
+import { GeminiModelsPanel } from '@/src/components/GeminiModelsPanel';
 import { Button } from '@/src/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
 import { Switch } from '@/src/components/ui/controls';
@@ -16,7 +17,7 @@ export function SettingsPage() {
   const [versions, setVersions] = useState<BibleVersion[]>([]);
   const [voiceModels, setVoiceModels] = useState<VoiceModelInfo[]>([]);
   const [activeSection, setActiveSection] = useState<
-    'general' | 'display' | 'bible_voice' | 'media_storage' | 'network_shortcuts' | 'backup'
+    'general' | 'ai_gemini' | 'display' | 'bible_voice' | 'media_storage' | 'network_shortcuts' | 'backup'
   >('general');
 
   const selectCls =
@@ -88,6 +89,7 @@ export function SettingsPage() {
         {(
           [
             ['general', 'General & Tema'],
+            ['ai_gemini', 'AI Gratis & Model'],
             ['display', 'Monitor, Proyektor & Tipografi'],
             ['bible_voice', 'Alkitab & Pencarian Suara'],
             ['media_storage', 'Media, Fade & Storage'],
@@ -212,17 +214,35 @@ export function SettingsPage() {
 
             <Card>
               <CardHeader>
-                <CardTitle>Pengaturan AI &amp; Model Gemini</CardTitle>
+                <CardTitle>AI Gratis &amp; Pilihan Model Gemini</CardTitle>
                 <CardDescription>
-                  Seluruh pengaturan model Gemini AI, status kunci API, dan provider AI lokal kini dipusatkan di tab Chatbot AI.
+                  Aplikasi berjalan pada mode Gemini gratis (Free Tier). Anda dapat menguji koneksi serta memperbarui dan memilih model AI gratis yang didukung.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="flex flex-wrap gap-2">
+                <Button variant="live" size="sm" onClick={() => setActiveSection('ai_gemini')}>
+                  <Sparkles className="h-4 w-4" /> Buka AI Gratis &amp; Model
+                </Button>
                 <Button variant="outline" size="sm" onClick={() => setActivePage('ai-studio')}>
-                  <MessageSquare className="h-4 w-4" /> Buka Pengaturan di Chatbot AI
+                  <MessageSquare className="h-4 w-4" /> Buka Chatbot AI
                 </Button>
               </CardContent>
             </Card>
+          </div>
+        </div>
+      )}
+
+      {/* Section 1B: AI Gratis & Model Gemini (Tes Koneksi + Update Model Gratis) */}
+      {activeSection === 'ai_gemini' && (
+        <div className="space-y-4">
+          <GeminiModelsPanel />
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#121521] px-4 py-3 text-xs">
+            <p className="text-slate-600 dark:text-slate-300">
+              Mode aktif: <strong>Gemini Free Tier (Gratis)</strong> — model berbayar otomatis disaring agar tidak menimbulkan biaya atau error kuota.
+            </p>
+            <Button variant="outline" size="sm" onClick={() => setActivePage('ai-studio')}>
+              <MessageSquare className="h-4 w-4" /> Buka Chatbot AI
+            </Button>
           </div>
         </div>
       )}

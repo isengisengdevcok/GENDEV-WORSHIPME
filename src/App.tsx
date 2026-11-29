@@ -53,23 +53,62 @@ function MainRouter() {
   }
 }
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Terjadi kesalahan antarmuka.' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#0B0D14] text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-2xl border border-slate-800 bg-[#121521] p-6 space-y-4">
+            <h1 className="text-lg font-bold text-white">GENDEV WORSHIPME — Pemulihan Tampilan</h1>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Aplikasi mendeteksi gangguan tampilan ({this.state.message}). Klik tombol di bawah untuk memuat ulang secara aman.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold"
+            >
+              Muat Ulang Aplikasi
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const viewMode = params?.get('view');
 
   return (
-    <WorshipProvider>
-      {viewMode === 'projector' ? (
-        <ProjectorOutputView />
-      ) : viewMode === 'stage' ? (
-        <StageDisplayCanvas standalone />
-      ) : viewMode === 'remote' ? (
-        <RemoteMobileView />
-      ) : (
-        <OperatorLayout>
-          <MainRouter />
-        </OperatorLayout>
-      )}
-    </WorshipProvider>
+    <AppErrorBoundary>
+      <WorshipProvider>
+        {viewMode === 'projector' ? (
+          <ProjectorOutputView />
+        ) : viewMode === 'stage' ? (
+          <StageDisplayCanvas standalone />
+        ) : viewMode === 'remote' ? (
+          <RemoteMobileView />
+        ) : (
+          <OperatorLayout>
+            <MainRouter />
+          </OperatorLayout>
+        )}
+      </WorshipProvider>
+    </AppErrorBoundary>
   );
 }

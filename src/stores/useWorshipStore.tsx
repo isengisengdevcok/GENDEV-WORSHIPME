@@ -221,27 +221,49 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
   // Initial fetch + WebSocket + BroadcastChannel synchronization
   useEffect(() => {
     api.getPresentationState().then((data) => {
-      setLiveState(data.liveState);
-      setStageState(data.stageState);
-      setPlaylist(data.playlist);
-      if (data.playlist.length > 0) {
-        setPreviewState((prev) => ({
-          ...prev,
-          item: data.playlist[0],
-          slideIndex: 0,
-        }));
+      if (data && data.liveState && typeof data.liveState === 'object') {
+        setLiveState((prev) => ({ ...prev, ...data.liveState }));
+      }
+      if (data && data.stageState && typeof data.stageState === 'object') {
+        setStageState((prev) => ({ ...prev, ...data.stageState }));
+      }
+      if (data && Array.isArray(data.playlist)) {
+        setPlaylist(data.playlist);
+        if (data.playlist.length > 0) {
+          setPreviewState((prev) => ({
+            ...prev,
+            item: data.playlist[0],
+            slideIndex: 0,
+          }));
+        }
       }
     }).catch(() => {});
 
-    api.getSettings().then((s) => setSettings(s)).catch(() => {});
+    api.getSettings().then((s) => {
+      if (s && typeof s === 'object' && s.appearance && s.general) {
+        setSettings((prev) => ({
+          general: { ...prev.general, ...s.general },
+          appearance: { ...prev.appearance, ...s.appearance },
+          display: { ...prev.display, ...(s.display || {}) },
+          typography: { ...prev.typography, ...(s.typography || {}) },
+          bible: { ...prev.bible, ...(s.bible || {}) },
+          voice: { ...prev.voice, ...(s.voice || {}) },
+          media: { ...prev.media, ...(s.media || {}) },
+          storage: { ...prev.storage, ...(s.storage || {}) },
+          network: { ...prev.network, ...(s.network || {}) },
+          shortcuts: { ...prev.shortcuts, ...(s.shortcuts || {}) },
+          updates: { ...prev.updates, ...(s.updates || {}) },
+        }));
+      }
+    }).catch(() => {});
 
     if (typeof BroadcastChannel !== 'undefined') {
       const bc = new BroadcastChannel('gendev_worshipme_sync');
       channelRef.current = bc;
       bc.onmessage = (ev) => {
-        if (ev.data?.type === 'live:update') setLiveState(ev.data.payload);
-        if (ev.data?.type === 'stage:update') setStageState(ev.data.payload);
-        if (ev.data?.type === 'playlist:update') setPlaylist(ev.data.payload);
+        if (ev.data?.type === 'live:update' && ev.data.payload) setLiveState(ev.data.payload);
+        if (ev.data?.type === 'stage:update' && ev.data.payload) setStageState(ev.data.payload);
+        if (ev.data?.type === 'playlist:update' && Array.isArray(ev.data.payload)) setPlaylist(ev.data.payload);
       };
     }
 
@@ -269,36 +291,45 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
 
     const params = new URLSearchParams(window.location.search);
     const isStandaloneDisplay = params.get('view') === 'projector' || params.get('view') === 'stage';
+    const isTauriStandaloneOrigin =
+      window.location.protocol === 'tauri:' ||
+      window.location.protocol === 'file:' ||
+      window.location.hostname === 'tauri.localhost' ||
+      window.location.hostname.endsWith('.tauri.localhost');
 
     const connectWs = () => {
-      if (stopped) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => {
-        setWsConnected(false);
-        if (!stopped) {
-          reconnectTimer = window.setTimeout(connectWs, 2000);
-        }
-      };
-      ws.onmessage = (msg) => {
-        try {
-          const data = JSON.parse(msg.data);
-          if (data.event === 'state:init') {
-            setLiveState(data.payload.liveState);
-            setStageState(data.payload.stageState);
-            setPlaylist(data.payload.playlist);
-          } else if (data.event === 'live:update') {
-            setLiveState(data.payload);
-          } else if (data.event === 'stage:update') {
-            setStageState(data.payload);
-          } else if (data.event === 'playlist:update') {
-            setPlaylist(data.payload);
+      if (stopped || isTauriStandaloneOrigin) return;
+      try {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+        ws.onopen = () => setWsConnected(true);
+        ws.onclose = () => {
+          setWsConnected(false);
+          if (!stopped) {
+            reconnectTimer = window.setTimeout(connectWs, 2500);
           }
-        } catch {
-          // Ignore malformed WS packet
-        }
-      };
+        };
+        ws.onmessage = (msg) => {
+          try {
+            const data = JSON.parse(msg.data);
+            if (data.event === 'state:init' && data.payload) {
+              if (data.payload.liveState) setLiveState(data.payload.liveState);
+              if (data.payload.stageState) setStageState(data.payload.stageState);
+              if (Array.isArray(data.payload.playlist)) setPlaylist(data.payload.playlist);
+            } else if (data.event === 'live:update' && data.payload) {
+              setLiveState(data.payload);
+            } else if (data.event === 'stage:update' && data.payload) {
+              setStageState(data.payload);
+            } else if (data.event === 'playlist:update' && Array.isArray(data.payload)) {
+              setPlaylist(data.payload);
+            }
+          } catch {
+            // Ignore malformed WS packet
+          }
+        };
+      } catch {
+        setWsConnected(false);
+      }
     };
     connectWs();
 
@@ -308,8 +339,8 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
           api
             .getPresentationState()
             .then((data) => {
-              setLiveState(data.liveState);
-              setStageState(data.stageState);
+              if (data?.liveState) setLiveState(data.liveState);
+              if (data?.stageState) setStageState(data.stageState);
             })
             .catch(() => {});
         }

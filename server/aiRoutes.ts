@@ -20,6 +20,102 @@ const FREE_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 
 const MODEL_ID_REGEX = /^[a-zA-Z0-9._-]{3,80}$/;
 
+const PAID_ONLY_GEMINI_MODELS = new Set([
+  'gemini-4-carbon',
+  'gemini-4-neon',
+  'gemini-4-argon',
+  'gemini-3-pro-image',
+  'gemini-nano-banana-2.1',
+  'gemini-3.1-flash-lite-image',
+  'gemini-omni-1.2-flash',
+  'genie-4',
+  'lyria-3-clip-preview',
+  'lyria-3-pro-preview',
+]);
+
+interface FreeGeminiModelCatalogItem {
+  id: string;
+  name: string;
+  displayName: string;
+  description: string;
+  supportedActions: string[];
+  inputTokenLimit: number | null;
+  outputTokenLimit: number | null;
+  supportsGenerateContent: boolean;
+  isFreeTier: boolean;
+}
+
+const BUILT_IN_FREE_GEMINI_MODELS: FreeGeminiModelCatalogItem[] = [
+  {
+    id: 'gemini-4-hydrogen',
+    name: 'models/gemini-4-hydrogen',
+    displayName: 'Gemini 4 Flash (Hydrogen) — Rekomendasi Gratis',
+    description:
+      'Model teks & chat gratis utama untuk mencari lirik lagu, ayat Alkitab, slide khotbah, warta jemaat, dan percakapan ibadah.',
+    supportedActions: ['generateContent'],
+    inputTokenLimit: 1048576,
+    outputTokenLimit: 65536,
+    supportsGenerateContent: true,
+    isFreeTier: true,
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    name: 'models/gemini-3.1-flash-lite',
+    displayName: 'Gemini 3.1 Flash Lite — Cepat & Ringan',
+    description:
+      'Model gratis super cepat dan hemat kuota untuk pencarian cepat lirik, ayat Alkitab, dan respons chatbot instan.',
+    supportedActions: ['generateContent'],
+    inputTokenLimit: 1048576,
+    outputTokenLimit: 65536,
+    supportsGenerateContent: true,
+    isFreeTier: true,
+  },
+  {
+    id: 'gemini-3.5-transcribe',
+    name: 'models/gemini-3.5-transcribe',
+    displayName: 'Gemini 3.5 Transcribe — Audio ke Teks',
+    description: 'Model gratis untuk transkripsi rekaman suara khotbah atau pujian menjadi teks.',
+    supportedActions: ['generateContent'],
+    inputTokenLimit: 1048576,
+    outputTokenLimit: 8192,
+    supportsGenerateContent: false,
+    isFreeTier: true,
+  },
+  {
+    id: 'gemini-3.8-flash-lite-tts',
+    name: 'models/gemini-3.8-flash-lite-tts',
+    displayName: 'Gemini 3.8 Flash Lite TTS — Suara Ringan',
+    description: 'Model Text-to-Speech gratis yang ringan untuk pembacaan pengumuman dan teks ibadah.',
+    supportedActions: ['generateContent'],
+    inputTokenLimit: 65536,
+    outputTokenLimit: 8192,
+    supportsGenerateContent: false,
+    isFreeTier: true,
+  },
+  {
+    id: 'gemini-3.8-flash-tts',
+    name: 'models/gemini-3.8-flash-tts',
+    displayName: 'Gemini 3.8 Flash TTS — Suara Ekspresif',
+    description: 'Model Text-to-Speech gratis dengan intonasi ekspresif untuk narasi dan renungan.',
+    supportedActions: ['generateContent'],
+    inputTokenLimit: 65536,
+    outputTokenLimit: 8192,
+    supportsGenerateContent: false,
+    isFreeTier: true,
+  },
+  {
+    id: 'gemini-embedding-2',
+    name: 'models/gemini-embedding-2',
+    displayName: 'Gemini Embedding 2 — Pencarian Semantik',
+    description: 'Model embedding gratis untuk pencocokan makna tema lagu dan ayat Alkitab.',
+    supportedActions: ['embedContent'],
+    inputTokenLimit: 8192,
+    outputTokenLimit: null,
+    supportsGenerateContent: false,
+    isFreeTier: true,
+  },
+];
+
 function isDeprecatedGeminiModel(modelId: string): boolean {
   const norm = modelId.trim().toLowerCase().replace(/^models\//, '');
   return (
@@ -31,17 +127,39 @@ function isDeprecatedGeminiModel(modelId: string): boolean {
   );
 }
 
+function isPaidOnlyGeminiModel(modelId: string): boolean {
+  const norm = modelId.trim().toLowerCase().replace(/^models\//, '');
+  if (PAID_ONLY_GEMINI_MODELS.has(norm)) return true;
+  if (
+    norm.includes('nano-banana') ||
+    norm.includes('-image') ||
+    norm.startsWith('imagen-') ||
+    norm.startsWith('veo-') ||
+    norm.startsWith('lyria-') ||
+    norm.startsWith('genie-') ||
+    norm.includes('omni') ||
+    norm.includes('gemini-4-neon') ||
+    norm.includes('gemini-4-carbon') ||
+    norm.includes('gemini-4-argon') ||
+    norm.includes('-ultra') ||
+    norm.includes('-pro')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function getActiveGeminiModel(db: DatabaseSync): string {
   try {
     const row = db
       .prepare("SELECT model FROM ai_providers WHERE id = 'prov-gemini'")
       .get() as { model?: string } | undefined;
     const saved = String(row?.model || '').trim().replace(/^models\//, '');
-    if (saved && MODEL_ID_REGEX.test(saved) && !isDeprecatedGeminiModel(saved)) {
+    if (saved && MODEL_ID_REGEX.test(saved) && !isDeprecatedGeminiModel(saved) && !isPaidOnlyGeminiModel(saved)) {
       return saved;
     }
   } catch {
-    // Fall back to default model
+    // Fall back to default free model
   }
   return FREE_TEXT_MODEL;
 }
@@ -417,47 +535,67 @@ export function createAiRouter(db: DatabaseSync): express.Router {
   const generatedDir = path.resolve(process.cwd(), 'public/generated');
   fs.mkdirSync(generatedDir, { recursive: true });
 
-  // ==================== LIVE GEMINI AI MODELS DISCOVERY & SELECTION ====================
+  // ==================== FREE-TIER GEMINI AI MODELS DISCOVERY & SELECTION ====================
   router.get('/models', async (_req, res) => {
     const activeModel = getActiveGeminiModel(db);
     const ai = getGeminiClient();
+    const sortFreeModels = (list: FreeGeminiModelCatalogItem[]) => {
+      list.sort((a, b) => {
+        if (a.id === activeModel) return -1;
+        if (b.id === activeModel) return 1;
+        if (a.supportsGenerateContent !== b.supportsGenerateContent) {
+          return a.supportsGenerateContent ? -1 : 1;
+        }
+        const rank = (id: string) => {
+          if (id === 'gemini-4-hydrogen') return 0;
+          if (id === 'gemini-3.1-flash-lite') return 1;
+          if (id.startsWith('gemini-4')) return 2;
+          if (id.startsWith('gemini-3')) return 3;
+          if (id.startsWith('gemini-2.5')) return 4;
+          if (id.startsWith('gemini-')) return 5;
+          return 6;
+        };
+        const ra = rank(a.id);
+        const rb = rank(b.id);
+        if (ra !== rb) return ra - rb;
+        return a.id.localeCompare(b.id);
+      });
+      return list;
+    };
+
     if (!ai) {
+      const fallbackModels = sortFreeModels([...BUILT_IN_FREE_GEMINI_MODELS]);
       res.json({
         configured: false,
+        freeOnly: true,
         activeModel,
-        total: 0,
-        models: [],
-        message: 'GEMINI_API_KEY belum terpasang. Tambahkan atau pilih kunci API melalui Settings > Secrets.',
+        total: fallbackModels.length,
+        models: fallbackModels,
+        source: 'catalog',
+        message: 'Menampilkan daftar model Gemini gratis yang didukung. Pasang kunci API gratis (GEMINI_API_KEY) untuk sinkronisasi live dari server.',
       });
       return;
     }
 
     try {
       const pager = await ai.models.list({ config: { pageSize: 100 } });
-      const models: Array<{
-        id: string;
-        name: string;
-        displayName: string;
-        description: string;
-        supportedActions: string[];
-        inputTokenLimit: number | null;
-        outputTokenLimit: number | null;
-        supportsGenerateContent: boolean;
-      }> = [];
+      const byId = new Map<string, FreeGeminiModelCatalogItem>();
 
       for await (const m of pager) {
         const rawName = String(m.name || '');
         const id = rawName.replace(/^models\//, '').trim();
-        if (!id || isDeprecatedGeminiModel(id)) continue;
+        if (!id || isDeprecatedGeminiModel(id) || isPaidOnlyGeminiModel(id)) continue;
 
         const supportedActions = Array.isArray(m.supportedActions)
           ? m.supportedActions.map((a) => String(a))
           : [];
-        const supportsGenerateContent = supportedActions.some(
-          (a) => a.toLowerCase() === 'generatecontent'
-        );
+        const isSpecializedNonChat =
+          id.includes('transcribe') || id.includes('-tts') || id.includes('embedding') || id.includes('aqa');
+        const supportsGenerateContent =
+          !isSpecializedNonChat &&
+          supportedActions.some((a) => a.toLowerCase() === 'generatecontent');
 
-        models.push({
+        byId.set(id, {
           id,
           name: rawName || `models/${id}`,
           displayName: String(m.displayName || id),
@@ -466,44 +604,39 @@ export function createAiRouter(db: DatabaseSync): express.Router {
           inputTokenLimit: typeof m.inputTokenLimit === 'number' ? m.inputTokenLimit : null,
           outputTokenLimit: typeof m.outputTokenLimit === 'number' ? m.outputTokenLimit : null,
           supportsGenerateContent,
+          isFreeTier: true,
         });
-        if (models.length >= 250) break;
+        if (byId.size >= 150) break;
       }
 
-      // Sort: active model first, then generateContent Gemini 4 / 3 / 2.5 models, then alphabetical
-      models.sort((a, b) => {
-        if (a.id === activeModel) return -1;
-        if (b.id === activeModel) return 1;
-        if (a.supportsGenerateContent !== b.supportsGenerateContent) {
-          return a.supportsGenerateContent ? -1 : 1;
+      // Ensure core free-tier models are always present even if API paging truncates
+      for (const baseModel of BUILT_IN_FREE_GEMINI_MODELS) {
+        if (!byId.has(baseModel.id)) {
+          byId.set(baseModel.id, baseModel);
         }
-        const rank = (id: string) => {
-          if (id.startsWith('gemini-4')) return 0;
-          if (id.startsWith('gemini-3')) return 1;
-          if (id.startsWith('gemini-2.5')) return 2;
-          if (id.startsWith('gemini-')) return 3;
-          return 4;
-        };
-        const ra = rank(a.id);
-        const rb = rank(b.id);
-        if (ra !== rb) return ra - rb;
-        return a.id.localeCompare(b.id);
-      });
+      }
+
+      const models = sortFreeModels(Array.from(byId.values()));
 
       res.json({
         configured: true,
+        freeOnly: true,
         activeModel,
         total: models.length,
         models,
+        source: 'live',
       });
     } catch (err) {
-      const { status, message } = formatAiError(err);
-      res.status(status).json({
+      const { message } = formatAiError(err);
+      const fallbackModels = sortFreeModels([...BUILT_IN_FREE_GEMINI_MODELS]);
+      res.json({
         configured: true,
+        freeOnly: true,
         activeModel,
-        total: 0,
-        models: [],
-        error: message,
+        total: fallbackModels.length,
+        models: fallbackModels,
+        source: 'catalog',
+        message: `Daftar live belum dapat dimuat (${message}). Menampilkan katalog model Gemini gratis bawaan.`,
       });
     }
   });
@@ -516,7 +649,13 @@ export function createAiRouter(db: DatabaseSync): express.Router {
     }
     if (isDeprecatedGeminiModel(rawModel)) {
       res.status(400).json({
-        error: `Model "${rawModel}" sudah tidak didukung (deprecated). Pilih model Gemini terbaru yang tersedia pada kunci API Anda.`,
+        error: `Model "${rawModel}" sudah tidak didukung (deprecated). Pilih model Gemini gratis terbaru seperti gemini-4-hydrogen atau gemini-3.1-flash-lite.`,
+      });
+      return;
+    }
+    if (isPaidOnlyGeminiModel(rawModel)) {
+      res.status(400).json({
+        error: `Model "${rawModel}" memerlukan paket berbayar. Mode aplikasi saat ini dikunci khusus untuk model Gemini gratis (mis. gemini-4-hydrogen atau gemini-3.1-flash-lite).`,
       });
       return;
     }
@@ -527,10 +666,63 @@ export function createAiRouter(db: DatabaseSync): express.Router {
     if (updated.changes === 0) {
       db.prepare(
         `INSERT INTO ai_providers (id, name, provider_type, endpoint, model, parameters_json, is_default, requires_internet, created_at)
-         VALUES ('prov-gemini', 'Google AI Studio (Gemini)', 'gemini', 'server://gemini', ?, '{}', 1, 1, ?)`
+         VALUES ('prov-gemini', 'Google AI Studio (Gemini Gratis)', 'gemini', 'server://gemini', ?, '{}', 1, 1, ?)`
       ).run(rawModel, new Date().toISOString());
     }
     res.json({ ok: true, activeModel: rawModel });
+  });
+
+  // Live server-side Gemini connection test (verifies active free-tier model)
+  router.post('/test-connection', async (req, res) => {
+    const requestedModel = String(req.body?.model ?? '').trim().replace(/^models\//, '');
+    const activeModel =
+      requestedModel &&
+      MODEL_ID_REGEX.test(requestedModel) &&
+      !isDeprecatedGeminiModel(requestedModel) &&
+      !isPaidOnlyGeminiModel(requestedModel)
+        ? requestedModel
+        : getActiveGeminiModel(db);
+
+    const startedAt = Date.now();
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.json({
+        ok: false,
+        configured: false,
+        activeModel,
+        latencyMs: Date.now() - startedAt,
+        message: 'Mode gratis siap digunakan (model aktif: ' + activeModel + '), namun kunci API server GEMINI_API_KEY belum aktif di lingkungan saat ini.',
+      });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: activeModel,
+        contents: 'Balas tepat satu kata: OK',
+        config: {
+          ...buildLowThinkingConfig(activeModel),
+        },
+      });
+      const replyPreview = (response.text ?? '').trim().slice(0, 80) || 'OK';
+      res.json({
+        ok: true,
+        configured: true,
+        activeModel,
+        latencyMs: Date.now() - startedAt,
+        replyPreview,
+        message: `Koneksi model gratis ${activeModel} berhasil (${Date.now() - startedAt} ms).`,
+      });
+    } catch (err) {
+      const { status, message } = formatAiError(err);
+      res.status(status).json({
+        ok: false,
+        configured: true,
+        activeModel,
+        latencyMs: Date.now() - startedAt,
+        message,
+      });
+    }
   });
 
   // List & manage modular AI providers
