@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   BookOpen,
@@ -19,7 +19,11 @@ import {
 } from 'lucide-react';
 import { api } from '@/src/services/api';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
-import { BIBLE_BOOKS } from '@/src/utils/bibleEngine';
+import {
+  BIBLE_BOOKS,
+  formatIndonesianBibleRefVerbose,
+  parseIndonesianBibleVoiceQuery,
+} from '@/src/utils/bibleEngine';
 import { Button } from '@/src/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/src/components/ui/controls';
@@ -51,6 +55,20 @@ export function BibleVoicePage() {
   const [searchLoading, setSearchLoading] = useState(false);
   const [aiBibleBusy, setAiBibleBusy] = useState(false);
   const [aiBibleNote, setAiBibleNote] = useState<string | null>(null);
+  const bibleSearchSeqRef = useRef(0);
+
+  const parsedQuickRef = useMemo(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return null;
+    const parsed = parseIndonesianBibleVoiceQuery(trimmed);
+    if (parsed.intent === 'reference' && parsed.bookName && parsed.chapter) {
+      return {
+        parsed,
+        verbose: formatIndonesianBibleRefVerbose(parsed),
+      };
+    }
+    return null;
+  }, [searchQuery]);
 
   // Compare, Bookmarks, History
   const [compareData, setCompareData] = useState<Array<BibleVerse & { versionName: string }>>([]);
@@ -183,8 +201,33 @@ export function BibleVoicePage() {
     }
   };
 
+  // Fast debounced auto-search whenever user types a shorthand Bible reference like "maz 1 1-10"
+  useEffect(() => {
+    if (!parsedQuickRef) return;
+    const trimmed = searchQuery.trim();
+    const seq = ++bibleSearchSeqRef.current;
+    const timer = window.setTimeout(async () => {
+      setSearchLoading(true);
+      setAiBibleNote(null);
+      try {
+        const res = await api.searchBible(trimmed, selectedVersionId);
+        if (seq !== bibleSearchSeqRef.current) return;
+        setSearchResults(res);
+        setSearchLabel(parsedQuickRef.verbose);
+        if (parsedQuickRef.parsed.bookName) setSelectedBook(parsedQuickRef.parsed.bookName);
+        if (parsedQuickRef.parsed.chapter) setSelectedChapter(parsedQuickRef.parsed.chapter);
+      } catch {
+        // Ignore transient typing lookup errors
+      } finally {
+        if (seq === bibleSearchSeqRef.current) setSearchLoading(false);
+      }
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [parsedQuickRef, searchQuery, selectedVersionId]);
+
   const handleSearchBible = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    const seq = ++bibleSearchSeqRef.current;
     if (!searchQuery.trim()) {
       setSearchResults(null);
       setSearchLabel(null);
@@ -195,18 +238,21 @@ export function BibleVoicePage() {
     setAiBibleNote(null);
     try {
       const res = await api.searchBible(searchQuery.trim(), selectedVersionId);
+      if (seq !== bibleSearchSeqRef.current) return;
       setSearchResults(res);
-      setSearchLabel(searchQuery.trim());
+      setSearchLabel(parsedQuickRef?.verbose || searchQuery.trim());
+      if (parsedQuickRef?.parsed.bookName) setSelectedBook(parsedQuickRef.parsed.bookName);
+      if (parsedQuickRef?.parsed.chapter) setSelectedChapter(parsedQuickRef.parsed.chapter);
       if (res.length > 0) {
         sendPlaylistItemToPreview(buildVersesPlaylistItem(res), 0);
-        notify(`Ditemukan ${res.length} ayat untuk "${searchQuery.trim()}".`);
+        notify(`Ditemukan ${res.length} ayat untuk "${parsedQuickRef?.verbose || searchQuery.trim()}".`);
       } else {
         notify(`Ayat "${searchQuery.trim()}" tidak ditemukan. Coba tombol AI Alkitab.`);
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal mencari ayat');
     } finally {
-      setSearchLoading(false);
+      if (seq === bibleSearchSeqRef.current) setSearchLoading(false);
     }
   };
 
@@ -438,7 +484,7 @@ export function BibleVoicePage() {
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder='Contoh: "Yohanes pasal 1-10", "Yohanes 3:16-18", "Mazmur 23", atau topik "kasih"...'
+                placeholder='Ketik cepat: "maz 1 1-10", "yoh 3 16", "yoh 1-10", "fil 4 13", atau topik...'
                 className="pl-9"
               />
             </div>
@@ -471,6 +517,29 @@ export function BibleVoicePage() {
               </Button>
             )}
           </form>
+
+          {parsedQuickRef && (
+            <div className="rounded-xl border border-cyan-500/35 bg-cyan-50/70 dark:bg-cyan-950/20 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-cyan-900 dark:text-cyan-200">
+                Pencarian Cepat Terdeteksi:{' '}
+                <strong className="font-semibold text-cyan-700 dark:text-cyan-300">
+                  {parsedQuickRef.verbose}
+                </strong>
+                {searchLoading ? ' · Memuat ayat...' : ' · Tekan Enter untuk kirim ke Preview'}
+              </span>
+              {searchResults && searchResults.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="live"
+                  className="h-7 text-[11px]"
+                  onClick={() => handleProjectVerseList(searchResults, 'live', parsedQuickRef.verbose)}
+                >
+                  <Send className="h-3 w-3" /> Tayangkan {parsedQuickRef.verbose}
+                </Button>
+              )}
+            </div>
+          )}
 
           {aiBibleNote && (
             <div className="rounded-xl border border-violet-500/30 bg-violet-50 dark:bg-violet-950/25 px-4 py-2.5 text-xs text-violet-900 dark:text-violet-200 flex items-center justify-between gap-3">

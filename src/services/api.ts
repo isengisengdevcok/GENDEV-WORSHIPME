@@ -1,4 +1,6 @@
 import type {
+  AiChatMode,
+  AiChatResponse,
   AIProviderConfig,
   AppSettings,
   BibleBookmark,
@@ -6,6 +8,7 @@ import type {
   BibleImportValidationReport,
   BibleVerse,
   BibleVersion,
+  GeminiModelsResponse,
   LiveState,
   MediaItem,
   PlaylistItem,
@@ -207,7 +210,19 @@ export const api = {
       body: JSON.stringify({ action, payload }),
     }),
 
-  // AI Creative Studio & Assistant
+  // AI Creative Studio & Unified Chatbot AI
+  sendAiChat: (payload: {
+    message: string;
+    mode?: AiChatMode;
+    versionId?: string;
+    history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  }) => request<AiChatResponse>('/api/ai/chat', { method: 'POST', body: JSON.stringify(payload) }),
+  getGeminiModels: () => request<GeminiModelsResponse>('/api/ai/models'),
+  setActiveGeminiModel: (model: string) =>
+    request<{ ok: boolean; activeModel: string }>('/api/ai/active-model', {
+      method: 'POST',
+      body: JSON.stringify({ model }),
+    }),
   getAiProviders: () => request<AIProviderConfig[]>('/api/ai/providers'),
   addAiProvider: (provider: Omit<AIProviderConfig, 'id' | 'createdAt'>) =>
     request<{ id: string }>('/api/ai/providers', { method: 'POST', body: JSON.stringify(provider) }),

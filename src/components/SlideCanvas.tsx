@@ -4,6 +4,7 @@ import { computeDynamicLayout } from '@/src/utils/dynamicLyrics';
 
 interface SlideCanvasProps {
   slide?: SlideContent | null;
+  nextSlideText?: string | null;
   fallbackBackgroundUrl?: string;
   fallbackBackgroundType?: 'image' | 'video' | 'color';
   typography: TypographyConfig;
@@ -25,6 +26,7 @@ interface SlideCanvasProps {
 
 export function SlideCanvas({
   slide,
+  nextSlideText,
   fallbackBackgroundUrl,
   fallbackBackgroundType = 'image',
   typography,
@@ -46,8 +48,6 @@ export function SlideCanvas({
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
 
-  // Item-level background (fallbackBackgroundUrl) takes priority when slide doesn't define a custom override,
-  // and routed active media always takes highest priority.
   const bgUrl =
     activeMediaUrl && activeMediaType !== 'audio'
       ? activeMediaUrl
@@ -83,21 +83,70 @@ export function SlideCanvas({
     }
   }, [bgType, bgUrl, isRoutedVideo, mediaIsPlaying, mediaVolume]);
 
+  const applyCase = (val: string) => (typography.uppercaseLyrics ? val.toUpperCase() : val);
+
+  const isProgressiveDualLine = typography.displayMode === 'progressive';
+
+  const progressivePair = useMemo(() => {
+    if (!slide) return { activeLine: '', previewLine: '' };
+    const firstLine = (slide.text || slide.lines?.[0] || '').split('\n')[0]?.trim() || '';
+    const explicitNext = slide.nextLinePreview?.trim() || '';
+    const fallbackSecondFromSlide =
+      !explicitNext && slide.lines && slide.lines.length > 1 ? slide.lines[1]?.trim() || '' : '';
+    const fallbackFromNextSlide =
+      !explicitNext && !fallbackSecondFromSlide && nextSlideText
+        ? nextSlideText.split('\n')[0]?.trim() || ''
+        : '';
+
+    const rawNext = explicitNext || fallbackSecondFromSlide || fallbackFromNextSlide;
+    const previewLine = rawNext && rawNext !== firstLine ? rawNext : '';
+
+    return {
+      activeLine: applyCase(firstLine),
+      previewLine: applyCase(previewLine),
+    };
+  }, [slide, nextSlideText, typography.uppercaseLyrics]);
+
   const displayText = useMemo(() => {
     if (!slide) return '';
-    if (typography.displayMode === 'progressive' && slide.lines?.length) {
-      const idx = slide.progressiveIndex ?? slide.lines.length - 1;
-      return slide.lines.slice(0, idx + 1).join('\n');
+    if (isProgressiveDualLine) {
+      return progressivePair.activeLine;
     }
-    return slide.text || '';
-  }, [slide, typography.displayMode]);
+    return applyCase(slide.text || '');
+  }, [slide, isProgressiveDualLine, progressivePair.activeLine, typography.uppercaseLyrics]);
 
   const layout = useMemo(
-    () => computeDynamicLayout(displayText, typography, 1920, 1080),
-    [displayText, typography]
+    () =>
+      computeDynamicLayout(
+        displayText,
+        isProgressiveDualLine
+          ? { ...typography, maxFontSize: Math.min(typography.maxFontSize, 96) }
+          : typography,
+        1920,
+        1080
+      ),
+    [displayText, typography, isProgressiveDualLine]
   );
 
+  const previewLineLayout = useMemo(() => {
+    if (!isProgressiveDualLine || !progressivePair.previewLine) return null;
+    return computeDynamicLayout(
+      progressivePair.previewLine,
+      {
+        ...typography,
+        maxFontSize: Math.max(typography.minFontSize, Math.round(layout.fontSize * 0.68)),
+        minFontSize: Math.max(24, Math.round(typography.minFontSize * 0.72)),
+        manualFontSize: null,
+      },
+      1920,
+      1080
+    );
+  }, [isProgressiveDualLine, progressivePair.previewLine, typography, layout.fontSize]);
+
   const scaledFontPx = Math.max(10, Math.round(layout.fontSize * scale));
+  const scaledPreviewPx = previewLineLayout
+    ? Math.max(9, Math.round(previewLineLayout.fontSize * scale))
+    : Math.max(9, Math.round(scaledFontPx * 0.66));
   const safePadPct = typography.safeAreaPaddingPct ?? 8;
 
   const justifyContent =
@@ -108,6 +157,8 @@ export function SlideCanvas({
       : 'center';
 
   const textAlign = typography.textAlign || 'center';
+  const dividerMarginClass =
+    textAlign === 'left' ? 'mr-auto' : textAlign === 'right' ? 'ml-auto' : 'mx-auto';
 
   const transitionClass =
     typography.transition === 'fade'
@@ -126,6 +177,13 @@ export function SlideCanvas({
       />
     );
   }
+
+  const textShadowStyle = typography.textShadow
+    ? `0 ${Math.max(2, Math.round(4 * scale))}px ${Math.max(6, Math.round(18 * scale))}px rgba(0,0,0,0.9)`
+    : 'none';
+  const textOutlineStyle = typography.textOutline
+    ? `${Math.max(1, Math.round(2 * scale))}px ${typography.outlineColor}`
+    : undefined;
 
   return (
     <div
@@ -190,8 +248,7 @@ export function SlideCanvas({
         </div>
       ) : !isClearScreen && slide ? (
         <div
-          key={`${slide.id}-${displayText}`}
-          className={`relative z-10 w-full h-full flex flex-col ${transitionClass}`}
+          className="relative z-10 w-full h-full flex flex-col"
           style={{
             justifyContent,
             padding: `${safePadPct}%`,
@@ -199,21 +256,101 @@ export function SlideCanvas({
             textAlign,
           }}
         >
-          <div
-            className="w-full rounded-xl px-4 py-2"
-            style={{
-              backgroundColor:
-                typography.textBackgroundOpacity > 0
-                  ? `rgba(0, 0, 0, ${typography.textBackgroundOpacity})`
-                  : 'transparent',
-            }}
-          >
-            {layout.lines.map((line, i) => {
-              const isProgressivePrev =
-                typography.displayMode === 'progressive' &&
-                slide.progressiveIndex !== undefined &&
-                i < slide.progressiveIndex;
-              return (
+          {isProgressiveDualLine ? (
+            /* SINGLE-CONTAINER PROGRESSIVE LYRICS DISPLAY (DUAL-LINE PREVIEW) */
+            <div
+              className="w-full rounded-2xl border border-white/12 backdrop-blur-[2px] transition-all duration-300 ease-out"
+              style={{
+                backgroundColor: `rgba(6, 9, 18, ${Math.max(0.32, typography.textBackgroundOpacity || 0)})`,
+                padding: `${Math.max(8, Math.round(32 * scale))}px ${Math.max(12, Math.round(44 * scale))}px`,
+              }}
+            >
+              {/* Primary Active Lyric Line */}
+              <div
+                key={`prog-active-${slide.id}-${progressivePair.activeLine}`}
+                className={`${transitionClass}`}
+              >
+                {layout.lines.map((line, i) => (
+                  <p
+                    key={i}
+                    className="leading-[1.2] whitespace-pre-wrap break-words tracking-tight"
+                    style={{
+                      fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
+                      fontWeight: typography.fontWeight,
+                      fontSize: `${scaledFontPx}px`,
+                      color: typography.textColor,
+                      textShadow: textShadowStyle,
+                      WebkitTextStroke: textOutlineStyle,
+                    }}
+                  >
+                    {line}
+                  </p>
+                ))}
+              </div>
+
+              {/* Dual-Line Preview: Upcoming Next Line Inside the Same Container */}
+              {progressivePair.previewLine && (
+                <>
+                  <div
+                    className={`${dividerMarginClass} bg-white/20`}
+                    style={{
+                      width: `${Math.max(24, Math.round(110 * scale))}px`,
+                      height: `${Math.max(1, Math.round(2 * scale))}px`,
+                      marginTop: `${Math.max(5, Math.round(22 * scale))}px`,
+                      marginBottom: `${Math.max(5, Math.round(18 * scale))}px`,
+                    }}
+                  />
+                  <div
+                    key={`prog-next-${slide.id}-${progressivePair.previewLine}`}
+                    className="transition-opacity duration-300 ease-out"
+                  >
+                    {(previewLineLayout?.lines ?? [progressivePair.previewLine]).map((nextLn, i) => (
+                      <p
+                        key={i}
+                        className="leading-[1.26] whitespace-pre-wrap break-words"
+                        style={{
+                          fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
+                          fontWeight: Math.max(400, typography.fontWeight - 200),
+                          fontSize: `${scaledPreviewPx}px`,
+                          color: typography.textColor,
+                          opacity: 0.56,
+                          textShadow: textShadowStyle,
+                        }}
+                      >
+                        {nextLn}
+                      </p>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {slide.reference && (
+                <p
+                  className="font-medium text-amber-200/95 tracking-wide"
+                  style={{
+                    marginTop: `${Math.max(6, Math.round(18 * scale))}px`,
+                    fontSize: `${Math.max(9, Math.round(30 * scale))}px`,
+                    textShadow: '0 2px 10px rgba(0,0,0,0.9)',
+                  }}
+                >
+                  {slide.reference}
+                  {slide.bibleVersion ? ` (${slide.bibleVersion})` : ''}
+                </p>
+              )}
+            </div>
+          ) : (
+            /* STANDARD SINGLE-LINE / DOUBLE-LINE / PARAGRAPH DISPLAY */
+            <div
+              key={`${slide.id}-${displayText}`}
+              className={`w-full rounded-xl px-4 py-2 ${transitionClass}`}
+              style={{
+                backgroundColor:
+                  typography.textBackgroundOpacity > 0
+                    ? `rgba(0, 0, 0, ${typography.textBackgroundOpacity})`
+                    : 'transparent',
+              }}
+            >
+              {layout.lines.map((line, i) => (
                 <p
                   key={i}
                   className="leading-[1.22] whitespace-pre-wrap break-words"
@@ -222,33 +359,28 @@ export function SlideCanvas({
                     fontWeight: typography.fontWeight,
                     fontSize: `${scaledFontPx}px`,
                     color: typography.textColor,
-                    opacity: isProgressivePrev ? 0.55 : 1,
-                    textShadow: typography.textShadow
-                      ? `0 ${Math.max(2, Math.round(4 * scale))}px ${Math.max(6, Math.round(18 * scale))}px rgba(0,0,0,0.9)`
-                      : 'none',
-                    WebkitTextStroke: typography.textOutline
-                      ? `${Math.max(1, Math.round(2 * scale))}px ${typography.outlineColor}`
-                      : undefined,
+                    textShadow: textShadowStyle,
+                    WebkitTextStroke: textOutlineStyle,
                   }}
                 >
                   {line}
                 </p>
-              );
-            })}
+              ))}
 
-            {slide.reference && (
-              <p
-                className="mt-3 font-medium text-amber-200/95 tracking-wide"
-                style={{
-                  fontSize: `${Math.max(9, Math.round(32 * scale))}px`,
-                  textShadow: '0 2px 10px rgba(0,0,0,0.9)',
-                }}
-              >
-                {slide.reference}
-                {slide.bibleVersion ? ` (${slide.bibleVersion})` : ''}
-              </p>
-            )}
-          </div>
+              {slide.reference && (
+                <p
+                  className="mt-3 font-medium text-amber-200/95 tracking-wide"
+                  style={{
+                    fontSize: `${Math.max(9, Math.round(32 * scale))}px`,
+                    textShadow: '0 2px 10px rgba(0,0,0,0.9)',
+                  }}
+                >
+                  {slide.reference}
+                  {slide.bibleVersion ? ` (${slide.bibleVersion})` : ''}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       ) : null}
 

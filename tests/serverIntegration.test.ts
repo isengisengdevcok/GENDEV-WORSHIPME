@@ -418,16 +418,19 @@ describe('GENDEV WORSHIPME Server & SQLite Integration', () => {
     expect(quickCmd.json.slides.length).toBe(1);
     expect(quickCmd.json.slides[0].text).toContain('Karena begitu besar kasih Allah');
 
-    // Multi-chapter Bible import + search via manual, voice, and AI Alkitab
+    // Multi-chapter + shorthand Bible import & search via manual, voice, and AI Alkitab
     const multiChapterSample = [
       'Yohanes 1:1 | Pada mulanya adalah Firman.',
       'Yohanes 2:1 | Pada hari ketiga ada perkawinan di Kana.',
       'Yohanes 3:16 | Karena begitu besar kasih Allah akan dunia ini.',
+      'Mazmur 1:1 | Berbahagialah orang yang tidak berjalan menurut nasihat orang fasik.',
+      'Mazmur 1:2 | Tetapi yang kesukaannya ialah Taurat TUHAN.',
+      'Mazmur 1:3 | Ia seperti pohon, yang ditanam di tepi aliran air.',
     ].join('\n');
     const imp = await api('/api/bible/import/commit', {
       method: 'POST',
       body: JSON.stringify({
-        filename: 'yohanes_test.txt',
+        filename: 'yohanes_mazmur_test.txt',
         content: multiChapterSample,
         code: 'TB-MULTI',
         name: 'TB Multi Test',
@@ -440,6 +443,14 @@ describe('GENDEV WORSHIPME Server & SQLite Integration', () => {
     const multiManual = await api(`/api/bible/search?q=${encodeURIComponent('Yohanes pasal 1-3')}&versionId=${multiVerId}`);
     expect(multiManual.status).toBe(200);
     expect(multiManual.json.map((v: { chapter: number }) => v.chapter)).toEqual([1, 2, 3]);
+
+    const shorthandMaz = await api(`/api/bible/search?q=${encodeURIComponent('maz 1 1-10')}&versionId=${multiVerId}`);
+    expect(shorthandMaz.status).toBe(200);
+    expect(shorthandMaz.json.map((v: { bookName: string; chapter: number; verse: number }) => `${v.bookName} ${v.chapter}:${v.verse}`)).toEqual([
+      'Mazmur 1:1',
+      'Mazmur 1:2',
+      'Mazmur 1:3',
+    ]);
 
     const multiVoice = await api('/api/voice/search', {
       method: 'POST',
@@ -459,10 +470,64 @@ describe('GENDEV WORSHIPME Server & SQLite Integration', () => {
 
     await api(`/api/bible/versions/${multiVerId}`, { method: 'DELETE' });
 
+    // Gemini models endpoint & active model selection validation
+    const modelsRes = await api('/api/ai/models');
+    expect(modelsRes.status).toBe(200);
+    expect(typeof modelsRes.json.activeModel).toBe('string');
+    expect(Array.isArray(modelsRes.json.models)).toBe(true);
+
+    const setModelRes = await api('/api/ai/active-model', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'gemini-3.1-flash-lite' }),
+    });
+    expect(setModelRes.status).toBe(200);
+    expect(setModelRes.json.activeModel).toBe('gemini-3.1-flash-lite');
+
+    const deprecatedModelRes = await api('/api/ai/active-model', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'gemini-1.5-flash' }),
+    });
+    expect(deprecatedModelRes.status).toBe(400);
+
+    const invalidModelRes = await api('/api/ai/active-model', {
+      method: 'POST',
+      body: JSON.stringify({ model: '../bad model!' }),
+    });
+    expect(invalidModelRes.status).toBe(400);
+
+    await api('/api/ai/active-model', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'gemini-4-hydrogen' }),
+    });
+
     const badOnlineLyrics = await api('/api/ai/lyrics-online-search', {
       method: 'POST',
       body: JSON.stringify({ query: '' }),
     });
     expect(badOnlineLyrics.status).toBe(400);
+
+    // Unified Chatbot AI endpoint (/api/ai/chat)
+    const emptyChat = await api('/api/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message: '' }),
+    });
+    expect(emptyChat.status).toBe(400);
+
+    const bibleChat = await api('/api/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message: 'yoh 3 16', mode: 'auto', versionId: 'tb-id' }),
+    });
+    expect(bibleChat.status).toBe(200);
+    expect(bibleChat.json.intent).toBe('bible');
+    expect(Array.isArray(bibleChat.json.bibleResult?.verses)).toBe(true);
+    expect(bibleChat.json.bibleResult.verses.length).toBeGreaterThan(0);
+
+    const generalChat = await api('/api/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message: 'Halo bantu persiapkan ibadah Minggu', mode: 'general' }),
+    });
+    expect(generalChat.status).toBe(200);
+    expect(typeof generalChat.json.reply).toBe('string');
+    expect(generalChat.json.reply.length).toBeGreaterThan(10);
   });
 });

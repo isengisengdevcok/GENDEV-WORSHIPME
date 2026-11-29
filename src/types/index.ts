@@ -43,6 +43,7 @@ export interface TypographyConfig {
   safeAreaPaddingPct: number;
   displayMode: LyricsDisplayMode;
   longTextPolicy: LongTextPolicy;
+  uppercaseLyrics?: boolean;
   transition: SlideTransition;
   transitionDurationMs: number;
 }
@@ -53,6 +54,7 @@ export interface SlideContent {
   sectionType?: 'verse' | 'chorus' | 'bridge' | 'pre-chorus' | 'outro' | 'scripture' | 'announcement' | 'sermon' | 'countdown';
   text: string;
   lines: string[];
+  nextLinePreview?: string;
   progressiveIndex?: number;
   backgroundUrl?: string;
   backgroundType?: 'image' | 'video' | 'color';
@@ -315,6 +317,66 @@ export interface AIProviderConfig {
   isDefault: boolean;
   requiresInternet: boolean;
   createdAt: string;
+}
+
+export interface GeminiModelInfo {
+  id: string;
+  name: string;
+  displayName: string;
+  description: string;
+  supportedActions: string[];
+  inputTokenLimit: number | null;
+  outputTokenLimit: number | null;
+  supportsGenerateContent: boolean;
+}
+
+export interface GeminiModelsResponse {
+  configured: boolean;
+  activeModel: string;
+  total: number;
+  models: GeminiModelInfo[];
+  message?: string;
+}
+
+export type AiChatMode = 'auto' | 'lyrics' | 'bible' | 'sermon' | 'announcement' | 'backdrop' | 'general';
+
+export interface AiChatResponse {
+  reply: string;
+  intent: Exclude<AiChatMode, 'auto'>;
+  offlineFallback: boolean;
+  activeModel: string;
+  songResult?: {
+    title: string;
+    artist: string;
+    category: string;
+    theme: string;
+    rawLyrics: string;
+    removedDuplicates: number;
+    sources: Array<{ title: string; url: string }>;
+    existingSongId?: string | null;
+  };
+  bibleResult?: {
+    referenceLabel: string;
+    pastoralSummary: string;
+    verses: BibleVerse[];
+  };
+  sermonResult?: {
+    title: string;
+    summary: string;
+    slides: SlideContent[];
+  };
+  announcementResult?: {
+    title: string;
+    slides: SlideContent[];
+    shortAlert: string;
+  };
+  backdropResult?: {
+    id: string;
+    url: string;
+    title: string;
+    designNote: string;
+    palette: string[];
+  };
 }
 
 export interface RemoteDevice {

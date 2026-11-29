@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   AlignCenter,
@@ -56,7 +56,11 @@ import { isTauriDesktop, openTauriOutputWindow } from '@/src/services/platform';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
 import { SlideCanvas } from '@/src/components/SlideCanvas';
 import { DEFAULT_TYPOGRAPHY, deduplicateSongLyrics, generateSlidesFromLyrics } from '@/src/utils/dynamicLyrics';
-import { BIBLE_BOOKS } from '@/src/utils/bibleEngine';
+import {
+  BIBLE_BOOKS,
+  formatIndonesianBibleRefVerbose,
+  parseIndonesianBibleVoiceQuery,
+} from '@/src/utils/bibleEngine';
 import { formatBytes } from '@/src/lib/utils';
 import { Button } from '@/src/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, Slider, Switch } from '@/src/components/ui/controls';
@@ -154,6 +158,21 @@ const THEME_PRESETS: Array<{ name: string; desc: string; patch: Partial<Typograp
       backgroundOverlayOpacity: 0.25,
       textShadow: true,
       textOutline: true,
+    },
+  },
+  {
+    name: 'Progressive Dual-Line',
+    desc: '1 wadah progresif + pratinjau baris berikutnya',
+    patch: {
+      ...DEFAULT_TYPOGRAPHY,
+      displayMode: 'progressive',
+      fontFamily: 'Plus Jakarta Sans',
+      maxFontSize: 92,
+      textAlign: 'center',
+      verticalAlign: 'middle',
+      backgroundOverlayOpacity: 0.44,
+      textShadow: true,
+      textOutline: false,
     },
   },
   {
@@ -259,6 +278,16 @@ export function EasyWorshipConsole() {
   const [songQuery, setSongQuery] = useState('');
   const [songCategory, setSongCategory] = useState('Semua');
   const [selectedSong, setSelectedSong] = useState<Song | null>(null);
+  const [editingSongInline, setEditingSongInline] = useState(false);
+  const [savingInlineSong, setSavingInlineSong] = useState(false);
+  const [inlineSongDraft, setInlineSongDraft] = useState({
+    id: '',
+    title: '',
+    artist: '',
+    category: 'Pujian & Penyembahan',
+    theme: '',
+    rawLyrics: '',
+  });
   const [songModalOpen, setSongModalOpen] = useState(false);
   const [songForm, setSongForm] = useState({
     id: '',
@@ -817,9 +846,53 @@ export function EasyWorshipConsole() {
     notify(`Lagu "${onlineLyricsResult.title}" disimpan ke koleksi tanpa pengulangan.`);
   };
 
-  // --- Bible Search & Voice ---
+  // --- Fast Shorthand Bible Reference Parsing & Auto-Search ---
+  const bibleSearchSeqRef = useRef(0);
+  const parsedBibleQuickRef = useMemo(() => {
+    const trimmed = bibleSearchQuery.trim();
+    if (!trimmed) return null;
+    const parsed = parseIndonesianBibleVoiceQuery(trimmed);
+    if (parsed.intent === 'reference' && parsed.bookName && parsed.chapter) {
+      return {
+        parsed,
+        verbose: formatIndonesianBibleRefVerbose(parsed),
+      };
+    }
+    return null;
+  }, [bibleSearchQuery]);
+
+  useEffect(() => {
+    if (!parsedBibleQuickRef) return;
+    const trimmed = bibleSearchQuery.trim();
+    const seq = ++bibleSearchSeqRef.current;
+    const timer = window.setTimeout(async () => {
+      setBibleLoading(true);
+      setVoiceResult(null);
+      setBibleSearchChapterFilter(null);
+      try {
+        const res = await api.searchBible(trimmed, selectedVersionId);
+        if (seq !== bibleSearchSeqRef.current) return;
+        setBibleSearchResults(res);
+        if (parsedBibleQuickRef.parsed.bookName) setSelectedBook(parsedBibleQuickRef.parsed.bookName);
+        if (parsedBibleQuickRef.parsed.chapter) setSelectedChapter(parsedBibleQuickRef.parsed.chapter);
+        if (res.length > 0) {
+          const verCode = res[0].versionCode || 'TB';
+          setAiBibleSummary(`${parsedBibleQuickRef.verbose} (${verCode}) · ${res.length} ayat`);
+        } else {
+          setAiBibleSummary(`Tidak ditemukan ayat untuk ${parsedBibleQuickRef.verbose}.`);
+        }
+      } catch {
+        // Ignore transient typing lookup errors
+      } finally {
+        if (seq === bibleSearchSeqRef.current) setBibleLoading(false);
+      }
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [bibleSearchQuery, parsedBibleQuickRef, selectedVersionId]);
+
   const handleSearchBible = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    const seq = ++bibleSearchSeqRef.current;
     setAiBibleSummary(null);
     setVoiceResult(null);
     setBibleSearchChapterFilter(null);
@@ -830,24 +903,30 @@ export function EasyWorshipConsole() {
     setBibleLoading(true);
     try {
       const res = await api.searchBible(bibleSearchQuery.trim(), selectedVersionId);
+      if (seq !== bibleSearchSeqRef.current) return;
       setBibleSearchResults(res);
+      if (parsedBibleQuickRef?.parsed.bookName) setSelectedBook(parsedBibleQuickRef.parsed.bookName);
+      if (parsedBibleQuickRef?.parsed.chapter) setSelectedChapter(parsedBibleQuickRef.parsed.chapter);
       if (res.length > 0) {
         const first = res[0];
         const last = res[res.length - 1];
         const rangeText =
-          first.bookName === last.bookName && first.chapter !== last.chapter
+          parsedBibleQuickRef?.verbose ||
+          (first.bookName === last.bookName && first.chapter !== last.chapter
             ? `${first.bookName} Pasal ${first.chapter}–${last.chapter}`
             : first.bookName === last.bookName && first.verse !== last.verse
-            ? `${first.bookName} ${first.chapter}:${first.verse}-${last.verse}`
-            : `${first.bookName} ${first.chapter}:${first.verse}`;
-        setAiBibleSummary(`Hasil: ${rangeText} (${first.versionCode || 'TB'}) · ${res.length} ayat`);
+            ? `${first.bookName} Pasal ${first.chapter} Ayat ${first.verse}-${last.verse}`
+            : `${first.bookName} Pasal ${first.chapter} Ayat ${first.verse}`);
+        setAiBibleSummary(`${rangeText} (${first.versionCode || 'TB'}) · ${res.length} ayat`);
+        const { item } = versesToPlaylistItem(res);
+        sendPlaylistItemToPreview(item, 0);
       } else {
         setAiBibleSummary(`Tidak ditemukan ayat untuk "${bibleSearchQuery.trim()}".`);
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal mencari ayat Alkitab');
     } finally {
-      setBibleLoading(false);
+      if (seq === bibleSearchSeqRef.current) setBibleLoading(false);
     }
   };
 
@@ -1196,8 +1275,73 @@ export function EasyWorshipConsole() {
     }
   };
 
+  const startInlineSongEdit = (song: Song) => {
+    setSelectedSong(song);
+    setInlineSongDraft({
+      id: song.id,
+      title: song.title,
+      artist: song.artist || '',
+      category: song.category || 'Pujian & Penyembahan',
+      theme: song.theme || '',
+      rawLyrics: song.rawLyrics || '',
+    });
+    setEditingSongInline(true);
+  };
+
+  const handleSaveInlineSong = async () => {
+    if (!inlineSongDraft.id || !inlineSongDraft.title.trim()) return;
+    setSavingInlineSong(true);
+    try {
+      const updatedSlides = generateSlidesFromLyrics(
+        inlineSongDraft.rawLyrics,
+        previewState.typography.displayMode,
+        previewState.typography.longTextPolicy
+      );
+      await api.updateSong(inlineSongDraft.id, {
+        title: inlineSongDraft.title.trim(),
+        artist: inlineSongDraft.artist.trim(),
+        category: inlineSongDraft.category,
+        theme: inlineSongDraft.theme.trim(),
+        rawLyrics: inlineSongDraft.rawLyrics,
+        slides: updatedSlides,
+      });
+      await loadSongs();
+      const updatedSong: Song = {
+        ...(selectedSong || ({} as Song)),
+        id: inlineSongDraft.id,
+        title: inlineSongDraft.title.trim(),
+        artist: inlineSongDraft.artist.trim(),
+        category: inlineSongDraft.category,
+        theme: inlineSongDraft.theme.trim(),
+        rawLyrics: inlineSongDraft.rawLyrics,
+        slides: updatedSlides,
+      };
+      setSelectedSong(updatedSong);
+      // Sync to Preview & Schedule immediately if this song is currently loaded
+      if (previewState.item?.sourceId === updatedSong.id) {
+        sendPlaylistItemToPreview(songToPlaylistItem(updatedSong), 0);
+      }
+      if (playlist.some((it) => it.sourceId === updatedSong.id)) {
+        const nextList = playlist.map((it) =>
+          it.sourceId === updatedSong.id
+            ? { ...it, title: updatedSong.title, subtitle: updatedSong.artist, rawLyrics: updatedSong.rawLyrics, slides: updatedSlides }
+            : it
+        );
+        void setPlaylistAndSync(nextList);
+      }
+      setEditingSongInline(false);
+      notify(`Lirik "${updatedSong.title}" berhasil disimpan.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal menyimpan perubahan lirik.');
+    } finally {
+      setSavingInlineSong(false);
+    }
+  };
+
   const previewSlide = previewState.item?.slides?.[previewState.slideIndex] ?? null;
+  const nextPreviewSlideObj = previewState.item?.slides?.[previewState.slideIndex + 1] ?? null;
   const liveSlide = liveState.item?.slides?.[liveState.slideIndex] ?? null;
+  const nextLiveSlideObj = liveState.item?.slides?.[liveState.slideIndex + 1] ?? null;
   const currentBookMeta = BIBLE_BOOKS.find((b) => b.nameId === selectedBook) ?? BIBLE_BOOKS[42];
   const allSearchOrChapterVerses = bibleSearchResults ?? verses;
   const searchResultChapters = bibleSearchResults
@@ -1269,29 +1413,6 @@ export function EasyWorshipConsole() {
             >
               {liveState.isLiveLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
               {liveState.isLiveLocked ? 'Locked' : 'Lock (L)'}
-            </Button>
-
-            <span className="hidden sm:inline-block h-5 w-px bg-slate-200 dark:bg-slate-800 mx-0.5" />
-
-            <Button
-              size="sm"
-              variant={aiQuickBarOpen ? 'default' : 'outline'}
-              className="h-8 text-xs whitespace-nowrap border-violet-500/40 text-violet-700 dark:text-violet-300"
-              onClick={() => setAiQuickBarOpen((v) => !v)}
-              title="Perintah cepat Google AI Gratis (buat slide khotbah, ayat TB, warta)"
-            >
-              <Sparkles className="h-3.5 w-3.5" /> AI Cepat
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 text-xs whitespace-nowrap"
-              disabled={aiStyleBusy || !previewState.item}
-              onClick={() => void handleAiAutoStyle()}
-              title="Google AI otomatis memilih font, warna, dan latar belakang 16:9 yang serasi untuk Preview"
-            >
-              <Wand2 className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
-              {aiStyleBusy ? 'Mendesain...' : 'AI Desain Slide'}
             </Button>
           </div>
 
@@ -1540,12 +1661,26 @@ export function EasyWorshipConsole() {
             Kotak
           </button>
 
+          <button
+            type="button"
+            onClick={() => updateTypography({ uppercaseLyrics: !previewState.typography.uppercaseLyrics })}
+            className={`h-7 px-2 rounded-md border text-[11px] whitespace-nowrap ${
+              previewState.typography.uppercaseLyrics
+                ? 'border-violet-500 bg-violet-600 text-white font-semibold'
+                : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+            }`}
+            title="Tampilkan seluruh lirik dalam HURUF KAPITAL SEMUA"
+          >
+            AA Kapital
+          </button>
+
           {/* Line Display Mode */}
           <div className="inline-flex items-center rounded-md border border-slate-300 dark:border-slate-700 overflow-hidden text-[11px]">
             {(
               [
                 ['single_line', '1 Baris'],
                 ['double_line', '2 Baris'],
+                ['progressive', 'Progresif 2-Baris'],
                 ['paragraph', 'Paragraf'],
               ] as Array<[LyricsDisplayMode, string]>
             ).map(([m, lbl]) => (
@@ -1553,6 +1688,11 @@ export function EasyWorshipConsole() {
                 key={m}
                 type="button"
                 onClick={() => handleChangeDisplayMode(m)}
+                title={
+                  m === 'progressive'
+                    ? 'Single-Container Progressive Lyrics Display (Dual-Line Preview): baris aktif + pratinjau baris berikutnya'
+                    : lbl
+                }
                 className={`h-7 px-2 whitespace-nowrap transition-colors ${
                   previewState.typography.displayMode === m
                     ? 'bg-cyan-600 text-white font-medium'
@@ -2050,6 +2190,7 @@ export function EasyWorshipConsole() {
               >
                 <SlideCanvas
                   slide={previewSlide}
+                  nextSlideText={nextPreviewSlideObj?.text ?? null}
                   fallbackBackgroundUrl={previewState.item?.backgroundUrl}
                   fallbackBackgroundType={previewState.item?.backgroundType}
                   typography={previewState.typography}
@@ -2218,6 +2359,7 @@ export function EasyWorshipConsole() {
             >
               <SlideCanvas
                 slide={liveSlide}
+                nextSlideText={nextLiveSlideObj?.text ?? null}
                 fallbackBackgroundUrl={liveState.item?.backgroundUrl}
                 fallbackBackgroundType={liveState.item?.backgroundType}
                 typography={liveState.typography}
@@ -2321,7 +2463,6 @@ export function EasyWorshipConsole() {
               ['bible', 'Alkitab', BookOpen],
               ['media', 'Media', Film],
               ['themes', 'Tema & Teks', Palette],
-              ['ai', 'Google AI (Gratis)', Sparkles],
               ['stage_remote', 'Stage & Remote', Tv2],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -2351,30 +2492,10 @@ export function EasyWorshipConsole() {
                   <Input
                     value={songQuery}
                     onChange={(e) => setSongQuery(e.target.value)}
-                    placeholder="Cari judul lagu lokal / online..."
+                    placeholder="Cari judul atau lirik lagu lokal..."
                     className="pl-8 h-8 text-xs"
                   />
                 </div>
-                <Button
-                  size="sm"
-                  variant="live"
-                  className="h-8 text-xs shrink-0 whitespace-nowrap"
-                  disabled={onlineLyricsBusy}
-                  onClick={() => void handleSearchOnlineLyrics()}
-                  title="Cari lirik lagu rohani secara online dengan Google AI (otomatis tanpa pengulangan)"
-                >
-                  <Globe className="h-3.5 w-3.5" /> {onlineLyricsBusy ? 'Mencari...' : 'AI Lirik Online'}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="h-8 text-xs shrink-0 whitespace-nowrap"
-                  disabled={aiSongBusy}
-                  onClick={() => void handleAiSongSearch()}
-                  title="Cari lagu lokal berdasarkan tema dengan Google AI"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-violet-500" /> AI Tema
-                </Button>
                 <label
                   className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 whitespace-nowrap"
                   title="Impor file lirik .txt"
@@ -2537,11 +2658,14 @@ export function EasyWorshipConsole() {
                 </div>
               )}
 
-              <div className="max-h-[185px] overflow-y-auto space-y-1 pr-1">
+              <div className="max-h-[195px] overflow-y-auto space-y-1 pr-1">
                 {songs.map((song) => (
                   <div
                     key={song.id}
-                    onClick={() => setSelectedSong(song)}
+                    onClick={() => {
+                      setSelectedSong(song);
+                      setEditingSongInline(false);
+                    }}
                     onDoubleClick={() => sendPlaylistItemToPreview(songToPlaylistItem(song), 0)}
                     className={`rounded-lg px-2.5 py-1.5 border cursor-pointer flex items-center justify-between gap-2 ${
                       selectedSong?.id === song.id
@@ -2556,6 +2680,17 @@ export function EasyWorshipConsole() {
                       </p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startInlineSongEdit(song);
+                        }}
+                        className="p-1 rounded hover:bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                        title="Edit Lirik Lagu"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -2584,94 +2719,171 @@ export function EasyWorshipConsole() {
               </div>
             </div>
 
-            {/* Selected Song Preview & Actions */}
+            {/* Selected Song Preview & Direct Inline Lyrics Editor */}
             <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3 flex flex-col gap-2">
               {selectedSong ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{selectedSong.title}</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {selectedSong.artist || 'Tim Pujian'} · {selectedSong.category}
+                editingSongInline ? (
+                  <div className="space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+                      <p className="font-bold text-slate-900 dark:text-white">
+                        Edit Lirik Lagu: {selectedSong.title}
                       </p>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-[11px]"
+                          onClick={() => {
+                            const dedup = deduplicateSongLyrics(inlineSongDraft.rawLyrics);
+                            setInlineSongDraft((prev) => ({
+                              ...prev,
+                              rawLyrics: dedup.cleanedLyrics || prev.rawLyrics,
+                            }));
+                            notify('Duplikat & chord dibersihkan dari lirik.');
+                          }}
+                        >
+                          Bersihkan Duplikat
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 text-[11px]"
+                          onClick={() => setEditingSongInline(false)}
+                        >
+                          Batal
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="live"
+                          disabled={savingInlineSong}
+                          className="h-7 text-[11px]"
+                          onClick={() => void handleSaveInlineSong()}
+                        >
+                          <Save className="h-3.5 w-3.5" /> {savingInlineSong ? 'Menyimpan...' : 'Simpan Lirik'}
+                        </Button>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 text-xs"
-                        onClick={() => sendPlaylistItemToPreview(songToPlaylistItem(selectedSong), 0)}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <Input
+                        value={inlineSongDraft.title}
+                        onChange={(e) => setInlineSongDraft((p) => ({ ...p, title: e.target.value }))}
+                        placeholder="Judul Lagu"
+                        className="h-8 text-xs bg-white dark:bg-[#111420]"
+                      />
+                      <Input
+                        value={inlineSongDraft.artist}
+                        onChange={(e) => setInlineSongDraft((p) => ({ ...p, artist: e.target.value }))}
+                        placeholder="Penyanyi / Tim Pujian"
+                        className="h-8 text-xs bg-white dark:bg-[#111420]"
+                      />
+                      <select
+                        value={inlineSongDraft.category}
+                        onChange={(e) => setInlineSongDraft((p) => ({ ...p, category: e.target.value }))}
+                        className="h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111420] px-2 text-xs"
                       >
-                        Preview
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="h-7 text-xs"
-                        onClick={() => void addToPlaylist(songToPlaylistItem(selectedSong))}
-                      >
-                        <ListPlus className="h-3.5 w-3.5" /> + Schedule
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="live"
-                        className="h-7 text-xs"
-                        onClick={() => void sendItemDirectlyToLive(songToPlaylistItem(selectedSong), 0)}
-                      >
-                        <Send className="h-3 w-3" /> Live
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2 text-xs"
-                        onClick={() => {
-                          setSongForm({
-                            id: selectedSong.id,
-                            title: selectedSong.title,
-                            artist: selectedSong.artist,
-                            category: selectedSong.category,
-                            theme: selectedSong.theme,
-                            notes: selectedSong.notes,
-                            rawLyrics: selectedSong.rawLyrics,
-                          });
-                          setSongModalOpen(true);
-                        }}
-                        title="Edit Lagu"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2 text-xs text-rose-500 hover:text-rose-600"
-                        onClick={async () => {
-                          await api.deleteSong(selectedSong.id);
-                          await loadSongs();
-                          notify(`Lagu "${selectedSong.title}" dihapus.`);
-                        }}
-                        title="Hapus Lagu"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                        {SONG_CATEGORIES.filter((c) => c !== 'Semua').map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
                     </div>
+
+                    <Textarea
+                      rows={7}
+                      value={inlineSongDraft.rawLyrics}
+                      onChange={(e) => setInlineSongDraft((p) => ({ ...p, rawLyrics: e.target.value }))}
+                      placeholder="[Bait 1]&#10;Baris 1...&#10;&#10;[Chorus]&#10;Baris reff..."
+                      className="text-xs font-sans leading-relaxed bg-white dark:bg-[#111420]"
+                    />
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-[165px] overflow-y-auto pr-1">
-                    {generateSlidesFromLyrics(selectedSong.rawLyrics, previewState.typography.displayMode).map((sl, i) => (
-                      <button
-                        key={sl.id}
-                        type="button"
-                        onClick={() => sendPlaylistItemToPreview(songToPlaylistItem(selectedSong), i)}
-                        onDoubleClick={() => void sendItemDirectlyToLive(songToPlaylistItem(selectedSong), i)}
-                        className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] p-2 hover:border-violet-500 transition-colors"
-                      >
-                        <p className={`text-[10px] font-semibold uppercase ${getSectionLabelColor(sl.sectionType)}`}>
-                          {i + 1}. {sl.label}
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{selectedSong.title}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {selectedSong.artist || 'Tim Pujian'} · {selectedSong.category}
                         </p>
-                        <p className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-2 mt-0.5">{sl.text}</p>
-                      </button>
-                    ))}
-                  </div>
-                </>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() => sendPlaylistItemToPreview(songToPlaylistItem(selectedSong), 0)}
+                        >
+                          Preview
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="h-7 text-xs"
+                          onClick={() => void addToPlaylist(songToPlaylistItem(selectedSong))}
+                        >
+                          <ListPlus className="h-3.5 w-3.5" /> + Schedule
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="live"
+                          className="h-7 text-xs"
+                          onClick={() => void sendItemDirectlyToLive(songToPlaylistItem(selectedSong), 0)}
+                        >
+                          <Send className="h-3 w-3" /> Live
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => startInlineSongEdit(selectedSong)}
+                          title="Edit Lirik Langsung di Sini"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" /> Edit Lirik
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs text-rose-500 hover:text-rose-600"
+                          onClick={async () => {
+                            await api.deleteSong(selectedSong.id);
+                            await loadSongs();
+                            notify(`Lagu "${selectedSong.title}" dihapus.`);
+                          }}
+                          title="Hapus Lagu"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-[165px] overflow-y-auto pr-1">
+                      {generateSlidesFromLyrics(selectedSong.rawLyrics, previewState.typography.displayMode).map((sl, i) => (
+                        <button
+                          key={sl.id}
+                          type="button"
+                          onClick={() => sendPlaylistItemToPreview(songToPlaylistItem(selectedSong), i)}
+                          onDoubleClick={() => void sendItemDirectlyToLive(songToPlaylistItem(selectedSong), i)}
+                          className="text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] p-2 hover:border-violet-500 transition-colors"
+                        >
+                          <p className={`text-[10px] font-semibold uppercase ${getSectionLabelColor(sl.sectionType)}`}>
+                            {i + 1}. {sl.label}
+                          </p>
+                          <p className="text-[11px] text-slate-700 dark:text-slate-200 line-clamp-2 mt-0.5">
+                            {previewState.typography.uppercaseLyrics ? sl.text.toUpperCase() : sl.text}
+                          </p>
+                          {previewState.typography.displayMode === 'progressive' && sl.nextLinePreview && (
+                            <p className="text-[10px] text-slate-400 line-clamp-1 mt-0.5 italic">
+                              Next: {previewState.typography.uppercaseLyrics ? sl.nextLinePreview.toUpperCase() : sl.nextLinePreview}
+                            </p>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )
               ) : (
                 <p className="text-xs text-slate-500 m-auto">Pilih lagu di daftar kiri.</p>
               )}
@@ -2728,7 +2940,7 @@ export function EasyWorshipConsole() {
                 <Input
                   value={bibleSearchQuery}
                   onChange={(e) => setBibleSearchQuery(e.target.value)}
-                  placeholder='Contoh: "Yohanes pasal 1-10", "Mazmur 23:1-6", "Yohanes 3:16", atau topik...'
+                  placeholder='Ketik cepat: "maz 1 1-10", "yoh 3 16", "yoh 1-10", "fil 4 13", atau topik...'
                   className="h-8 text-xs"
                 />
                 <Button type="submit" size="sm" variant="secondary" className="h-8 text-xs whitespace-nowrap" disabled={bibleLoading}>
@@ -2783,6 +2995,32 @@ export function EasyWorshipConsole() {
                 <FileUp className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" /> Impor
               </Button>
             </div>
+
+            {parsedBibleQuickRef && (
+              <div className="rounded-lg border border-violet-500/30 bg-violet-50/80 dark:bg-violet-950/25 px-3 py-1.5 text-xs text-violet-900 dark:text-violet-200 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Terbaca cepat:{' '}
+                  <strong className="font-semibold text-violet-700 dark:text-violet-300">
+                    {parsedBibleQuickRef.verbose}
+                  </strong>
+                  {bibleLoading ? ' · Memuat...' : ' · Tekan Enter untuk kirim ke Preview'}
+                </span>
+                {allSearchOrChapterVerses.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="live"
+                    className="h-6 px-2 text-[10px] whitespace-nowrap"
+                    onClick={() => {
+                      const { item } = versesToPlaylistItem(allSearchOrChapterVerses);
+                      void sendItemDirectlyToLive(item, 0);
+                    }}
+                  >
+                    <Send className="h-3 w-3" /> Live {parsedBibleQuickRef.verbose}
+                  </Button>
+                )}
+              </div>
+            )}
 
             {(aiBibleSummary || bibleSearchResults) && (
               <div className="rounded-lg border border-cyan-500/30 bg-cyan-50/80 dark:bg-cyan-950/25 px-3 py-2 text-xs text-cyan-900 dark:text-cyan-200 space-y-2">
@@ -3318,6 +3556,13 @@ export function EasyWorshipConsole() {
                 <Switch
                   checked={previewState.typography.textOutline}
                   onCheckedChange={(v) => updateTypography({ textOutline: v })}
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-700 dark:text-slate-300">Lirik Huruf Kapital Semua (AA)</span>
+                <Switch
+                  checked={Boolean(previewState.typography.uppercaseLyrics)}
+                  onCheckedChange={(v) => updateTypography({ uppercaseLyrics: v })}
                 />
               </div>
               <div>

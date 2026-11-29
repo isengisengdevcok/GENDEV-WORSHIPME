@@ -37,9 +37,20 @@ describe('Dynamic Lyrics Engine', () => {
 
     const progressiveSlides = generateSlidesFromLyrics(SAMPLE_LYRICS, 'progressive');
     expect(progressiveSlides).toHaveLength(5);
+    expect(progressiveSlides[0].text).toBe('Saat badai menerpa hidupku');
+    expect(progressiveSlides[0].nextLinePreview).toBe('Ku tetap percaya kepadaMu Tuhan');
     expect(progressiveSlides[0].progressiveIndex).toBe(0);
     expect(progressiveSlides[1].progressiveIndex).toBe(1);
     expect(progressiveSlides[1].lines).toHaveLength(2);
+    // Bridges seamlessly from Bait 1 into Chorus preview line
+    expect(progressiveSlides[1].nextLinePreview).toBe('Engkaulah gunung batuku dan keselamatanku');
+    expect(progressiveSlides[4].nextLinePreview).toBeUndefined();
+
+    const capsLayout = computeDynamicLayout('Kasih Setia Tuhan', {
+      ...DEFAULT_TYPOGRAPHY,
+      uppercaseLyrics: true,
+    });
+    expect(capsLayout.lines).toEqual(['KASIH SETIA TUHAN']);
   });
 
   it('never breaks words mid-word when splitting long lines', () => {

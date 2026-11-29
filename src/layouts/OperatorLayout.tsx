@@ -4,9 +4,9 @@ import {
   ExternalLink,
   HelpCircle,
   LayoutGrid,
+  MessageSquare,
   Send,
   Settings,
-  Sparkles,
 } from 'lucide-react';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
 import { isTauriDesktop, openTauriOutputWindow } from '@/src/services/platform';
@@ -20,7 +20,7 @@ const PRIMARY_NAV: Array<{
 }> = [
   { id: 'easyworship', label: 'Konsol Live', icon: LayoutGrid },
   { id: 'worship-planner', label: 'Jadwal Ibadah', icon: CalendarDays },
-  { id: 'ai-studio', label: 'Google AI Studio', icon: Sparkles },
+  { id: 'ai-studio', label: 'Chatbot AI', icon: MessageSquare },
   { id: 'settings', label: 'Pengaturan', icon: Settings },
 ];
 

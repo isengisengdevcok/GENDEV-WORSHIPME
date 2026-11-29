@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, HardDrive, KeyRound, Monitor, Save, Upload } from 'lucide-react';
+import { Download, HardDrive, MessageSquare, Monitor, Save, Upload } from 'lucide-react';
 import { api } from '@/src/services/api';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
 import { getAvailableMonitors, type DisplayMonitorInfo } from '@/src/services/platform';
@@ -10,7 +10,7 @@ import { Input } from '@/src/components/ui/input';
 import type { AppSettings, BibleVersion, VoiceModelInfo } from '@/src/types';
 
 export function SettingsPage() {
-  const { settings, updateSettings, notify } = useWorshipStore();
+  const { settings, updateSettings, setActivePage, notify } = useWorshipStore();
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [monitors, setMonitors] = useState<DisplayMonitorInfo[]>([]);
   const [versions, setVersions] = useState<BibleVersion[]>([]);
@@ -87,7 +87,7 @@ export function SettingsPage() {
       <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#121521] border border-slate-200 dark:border-slate-800 w-fit">
         {(
           [
-            ['general', 'General, Tema & AI'],
+            ['general', 'General & Tema'],
             ['display', 'Monitor, Proyektor & Tipografi'],
             ['bible_voice', 'Alkitab & Pencarian Suara'],
             ['media_storage', 'Media, Fade & Storage'],
@@ -212,23 +212,15 @@ export function SettingsPage() {
 
             <Card>
               <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-sm">
-                  <KeyRound className="h-4 w-4 text-violet-500" /> Konfigurasi Google AI API Key (Aman di Server)
-                </CardTitle>
+                <CardTitle>Pengaturan AI &amp; Model Gemini</CardTitle>
                 <CardDescription>
-                  Mendukung kunci API Gemini manual tanpa pernah mengekspos kunci di browser
+                  Seluruh pengaturan model Gemini AI, status kunci API, dan provider AI lokal kini dipusatkan di tab Chatbot AI.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="text-xs text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed">
-                <p>
-                  Untuk menggunakan API key Google AI manual milik gereja Anda pada instalasi komputer/Windows atau server lokal, cukup isi variabel{' '}
-                  <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[11px]">GEMINI_API_KEY</code>{' '}
-                  di file <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[11px]">.env.local</code>{' '}
-                  atau <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[11px]">.env</code> (lihat contoh di <code className="font-mono">.env.example</code>).
-                </p>
-                <p className="text-slate-500 dark:text-slate-400">
-                  Pada environment cloud, atur <code className="font-mono">GEMINI_API_KEY</code> lewat menu Secrets environment. Server akan membacanya otomatis untuk AI Lirik Online, AI Alkitab, dan Slide Khotbah.
-                </p>
+              <CardContent>
+                <Button variant="outline" size="sm" onClick={() => setActivePage('ai-studio')}>
+                  <MessageSquare className="h-4 w-4" /> Buka Pengaturan di Chatbot AI
+                </Button>
               </CardContent>
             </Card>
           </div>
@@ -306,7 +298,7 @@ export function SettingsPage() {
                     <option value="single_line">Single Line (Default)</option>
                     <option value="double_line">Double Line</option>
                     <option value="paragraph">Paragraph</option>
-                    <option value="progressive">Progressive Lyrics</option>
+                    <option value="progressive">Single-Container Progressive (Dual-Line Preview)</option>
                   </select>
                 </div>
 
@@ -331,6 +323,19 @@ export function SettingsPage() {
                   </select>
                 </div>
               </div>
+
+              <label className="flex items-center justify-between pt-2">
+                <span className="text-slate-700 dark:text-slate-200">Lirik Huruf Kapital Semua (ALL CAPS)</span>
+                <Switch
+                  checked={Boolean(draft.typography.uppercaseLyrics)}
+                  onCheckedChange={(v) =>
+                    setDraft({
+                      ...draft,
+                      typography: { ...draft.typography, uppercaseLyrics: v },
+                    })
+                  }
+                />
+              </label>
             </CardContent>
           </Card>
         </div>

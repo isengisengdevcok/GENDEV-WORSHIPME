@@ -71,14 +71,14 @@ jobs:
           shared-key: tauri-windows-msvc
           cache-on-failure: true
 
-      - name: Install npm dependencies
+      - name: Install npm dependencies (Windows native bindings)
         shell: pwsh
         run: |
-          if (Test-Path package-lock.json) {
-            npm ci
-          } else {
-            npm install
-          }
+          # Remove Linux-generated lockfile so npm resolves win32-x64-msvc optional bindings
+          # (avoids npm/cli#4828 where @tauri-apps/cli-win32-x64-msvc is skipped by npm ci)
+          Remove-Item -Force -ErrorAction SilentlyContinue package-lock.json
+          npm install --no-audit --no-fund --include=optional
+          npx --no-install tauri --version
 
       - name: Build Tauri 2 Windows NSIS & MSI bundles
         shell: pwsh
@@ -102,26 +102,27 @@ jobs:
         with:
           draft: false
           prerelease: false
+          make_latest: 'true'
           generate_release_notes: true
           files: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
             src-tauri/target/x86_64-pc-windows-msvc/release/gendev-worshipme.exe
 
-      - name: Publish Windows Preview Release (on main push or manual dispatch)
+      - name: Publish Windows Release (on main push or manual dispatch)
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: windows-preview
-          name: GENDEV WORSHIPME — Windows Preview (.exe & .msi)
+          name: GENDEV WORSHIPME — Windows Desktop (.exe & .msi)
           body: |
-            Build otomatis terbaru dari branch `main` untuk pengujian aplikasi desktop Windows (EasyWorship Console + Alkitab TB + Google AI).
-            Unduh file installer `*-setup.exe`, `*.msi`, atau executable langsung `gendev-worshipme.exe` di bagian **Assets** di bawah ini.
+            Build otomatis terbaru dari branch `main` untuk aplikasi desktop Windows (EasyWorship Console + Alkitab TB 66 Kitab + AI Lirik Online & Google AI).
+            Unduh file installer `*-setup.exe`, `*.msi`, atau executable langsung `gendev-worshipme.exe` pada bagian **Assets** di bawah ini.
           draft: false
-          prerelease: true
-          make_latest: 'false'
+          prerelease: false
+          make_latest: 'true'
           files: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi

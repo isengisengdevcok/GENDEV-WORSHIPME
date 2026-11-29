@@ -1,71 +1,180 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  BookOpen,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
   FileText,
   Image as ImageIcon,
   ListPlus,
+  Loader2,
   Megaphone,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Monitor,
+  Music2,
   Plus,
+  RotateCcw,
+  Save,
   Send,
   Settings2,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
-  Wand2,
 } from 'lucide-react';
 import { api } from '@/src/services/api';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
+import { SlideCanvas } from '@/src/components/SlideCanvas';
+import { GeminiModelsPanel } from '@/src/components/GeminiModelsPanel';
+import { generateSlidesFromLyrics } from '@/src/utils/dynamicLyrics';
 import { Button } from '@/src/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
 import { Input, Textarea } from '@/src/components/ui/input';
-import type { AIProviderConfig, PlaylistItem } from '@/src/types';
+import type {
+  AiChatMode,
+  AiChatResponse,
+  AIProviderConfig,
+  BibleVerse,
+  BibleVersion,
+  PlaylistItem,
+} from '@/src/types';
+
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: string;
+  intent?: AiChatResponse['intent'];
+  activeModel?: string;
+  offlineFallback?: boolean;
+  songResult?: AiChatResponse['songResult'];
+  bibleResult?: AiChatResponse['bibleResult'];
+  sermonResult?: AiChatResponse['sermonResult'];
+  announcementResult?: AiChatResponse['announcementResult'];
+  backdropResult?: AiChatResponse['backdropResult'];
+  savedSongId?: string | null;
+}
+
+const MODE_OPTIONS: Array<{
+  id: AiChatMode;
+  label: string;
+  placeholder: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  {
+    id: 'auto',
+    label: 'Otomatis',
+    placeholder: 'Tanya apa saja, cari lirik ("lirik Bapa Engkau Sungguh Baik"), atau ayat ("maz 1 1-10")...',
+    icon: Sparkles,
+  },
+  {
+    id: 'lyrics',
+    label: 'Cari Lirik',
+    placeholder: 'Ketik judul lagu atau potongan lirik (mis. Bapa Engkau Sungguh Baik, Kubersyukur)...',
+    icon: Music2,
+  },
+  {
+    id: 'bible',
+    label: 'Cari Alkitab',
+    placeholder: 'Ketik referensi singkat ("maz 1 1-10", "yoh 1-10") atau tema ("ayat tentang kasih")...',
+    icon: BookOpen,
+  },
+  {
+    id: 'sermon',
+    label: 'Slide Khotbah',
+    placeholder: 'Tempel catatan atau garis besar khotbah untuk diubah menjadi slide proyektor...',
+    icon: FileText,
+  },
+  {
+    id: 'announcement',
+    label: 'Warta & Alert',
+    placeholder: 'Tempel warta jemaat untuk dirapikan menjadi slide + teks Live Alert...',
+    icon: Megaphone,
+  },
+  {
+    id: 'backdrop',
+    label: 'Latar 16:9',
+    placeholder: 'Deskripsikan latar ibadah 16:9 (mis. cahaya keemasan malam tenang untuk penyembahan)...',
+    icon: ImageIcon,
+  },
+  {
+    id: 'general',
+    label: 'Chat Umum',
+    placeholder: 'Tanya apa saja: susun liturgi, renungan, terjemahan, atau tips multimedia gereja...',
+    icon: MessageSquare,
+  },
+];
+
+const QUICK_PROMPTS: Array<{ label: string; prompt: string; mode: AiChatMode }> = [
+  {
+    label: 'Cari lirik Bapa Engkau Sungguh Baik',
+    prompt: 'Carikan lirik lagu Bapa Engkau Sungguh Baik',
+    mode: 'lyrics',
+  },
+  {
+    label: 'Ayat cepat: maz 1 1-10',
+    prompt: 'maz 1 1-10',
+    mode: 'bible',
+  },
+  {
+    label: 'Ayat tentang pengharapan',
+    prompt: 'Carikan ayat Alkitab tentang pengharapan dan kekuatan dari Tuhan',
+    mode: 'bible',
+  },
+  {
+    label: 'Desain latar penyembahan 16:9',
+    prompt: 'Buatkan latar belakang ibadah cahaya keemasan lembut langit malam yang tenang',
+    mode: 'backdrop',
+  },
+  {
+    label: 'Susun urutan ibadah Minggu',
+    prompt: 'Bantu susun urutan ibadah Minggu pagi dengan tema Syukur & Pengharapan',
+    mode: 'general',
+  },
+];
+
+const DEFAULT_SONG_BG = '/src/assets/images/bg_worship_light_rays_1795844114752.jpg';
+const DEFAULT_BIBLE_BG = '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg';
+const DEFAULT_SERMON_BG = '/src/assets/images/bg_worship_abstract_waves_1795844117461.jpg';
+const DEFAULT_ANN_BG = '/src/assets/images/bg_worship_golden_sky_1795844115592.jpg';
+
+function nowTimeStr(): string {
+  return new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+}
 
 export function AiStudioPage() {
   const {
-    addToPlaylist,
-    sendPlaylistItemToPreview,
+    previewState,
     setPreviewState,
+    sendPlaylistItemToPreview,
+    nextPreviewSlide,
+    prevPreviewSlide,
     liveState,
+    takePreviewToLive,
+    sendItemDirectlyToLive,
     updateLive,
     playlist,
     setPlaylistAndSync,
+    addToPlaylist,
     setActivePage,
+    settings,
     notify,
   } = useWorshipStore();
 
-  const [tab, setTab] = useState<'sermon' | 'backdrop' | 'announcement' | 'worship' | 'providers'>('sermon');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [mode, setMode] = useState<AiChatMode>('auto');
+  const [rightPanelTab, setRightPanelTab] = useState<'preview' | 'settings'>('preview');
+  const [inputText, setInputText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [savingMsgId, setSavingMsgId] = useState<string | null>(null);
+  const [listening, setListening] = useState(false);
+  const [bibleVersionId, setBibleVersionId] = useState(settings.bible.defaultVersionId || 'tb-id');
+  const [bibleVersions, setBibleVersions] = useState<BibleVersion[]>([]);
+  const [activeModelLabel, setActiveModelLabel] = useState('gemini-4-hydrogen');
+  const [geminiConfigured, setGeminiConfigured] = useState(false);
 
-  // 1. Sermon Slides Builder (Free Google AI)
-  const [sermonTitle, setSermonTitle] = useState('Pengharapan di Tengah Badai');
-  const [sermonNotes, setSermonNotes] = useState(
-    'Pendahuluan: Hidup tidak selalu tenang, tetapi janji Tuhan selalu teguh.\nPoin 1: Tuhan adalah Gembala yang memelihara kita (Mazmur 23:1-3).\nPoin 2: Kasih Allah nyata melalui Yesus Kristus (Yohanes 3:16).\nAplikasi: Tetap berdoa, mengucap syukur, dan saling menguatkan dalam komunitas gereja.'
-  );
-  const [sermonResult, setSermonResult] = useState<Awaited<ReturnType<typeof api.buildSermonSlides>> | null>(null);
-  const [sermonLoading, setSermonLoading] = useState(false);
-
-  // 2. Free 16:9 Sanctuary Backdrop Designer (Free Google AI -> SVG in Media Library)
-  const [bgPrompt, setBgPrompt] = useState(
-    'Cahaya keemasan lembut menembus langit biru malam yang tenang, cocok untuk latar penyembahan gereja'
-  );
-  const [bgMood, setBgMood] = useState<'worship' | 'praise' | 'scripture' | 'sermon' | 'communion'>('worship');
-  const [bgResult, setBgResult] = useState<Awaited<ReturnType<typeof api.generateFreeBackdrop>> | null>(null);
-  const [bgLoading, setBgLoading] = useState(false);
-
-  // 3. Announcement & Live Alert Generator
-  const [annRaw, setAnnRaw] = useState(
-    'Warta Jemaat Minggu Ini:\n1. Doa Malam hari Rabu pukul 19.00 WIB di Ruang Utama.\n2. Latihan Musik & Multimedia hari Jumat pukul 18.30 WIB.\n3. Ibadah Pemuda hari Sabtu pukul 17.00 WIB dengan tema "Terang Dunia".\n4. Mohon kendaraan parkir rapi agar tidak menghalangi jalur keluar.'
-  );
-  const [annResult, setAnnResult] = useState<Awaited<ReturnType<typeof api.buildAnnouncementSlides>> | null>(null);
-  const [annLoading, setAnnLoading] = useState(false);
-
-  // 4. Worship & Design Assistant
-  const [assistantPrompt, setAssistantPrompt] = useState('Persiapkan ibadah Minggu dengan tema kasih dan pengharapan.');
-  const [assistantResult, setAssistantResult] = useState<Awaited<ReturnType<typeof api.runWorshipAssistant>> | null>(null);
-  const [designResult, setDesignResult] = useState<Awaited<ReturnType<typeof api.runDesignAssistant>>['result'] | null>(null);
-  const [assistantLoading, setAssistantLoading] = useState(false);
-
-  // 5. Providers
+  // Local / LAN Providers inside Settings tab
   const [providers, setProviders] = useState<AIProviderConfig[]>([]);
   const [newProvider, setNewProvider] = useState({
     name: '',
@@ -75,89 +184,280 @@ export function AiStudioPage() {
     requiresInternet: false,
   });
 
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    {
+      id: 'welcome-ai',
+      role: 'assistant',
+      timestamp: nowTimeStr(),
+      text:
+        'Halo! Semua fitur AI kini dipusatkan di Chatbot AI ini. Anda bisa mencari lirik lagu online lalu langsung menampilkannya di Preview tanpa harus menyimpan ke lagu baru (atau menyimpannya kapan saja), mencari ayat Alkitab cepat seperti "maz 1 1-10", membuat slide khotbah/warta/latar 16:9, chat umum, hingga mengatur model AI di panel sebelah kanan.',
+    },
+  ]);
+
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+
   useEffect(() => {
+    api.getBibleVersions().then(setBibleVersions).catch(() => {});
     api.getAiProviders().then(setProviders).catch(() => {});
+    api
+      .getGeminiModels()
+      .then((res) => {
+        setActiveModelLabel(res.activeModel || 'gemini-4-hydrogen');
+        setGeminiConfigured(res.configured);
+      })
+      .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, sending]);
+
+  const activeModeMeta = useMemo(
+    () => MODE_OPTIONS.find((m) => m.id === mode) || MODE_OPTIONS[0],
+    [mode]
+  );
+
+  // Helpers to convert chat results directly into Preview / Live / Schedule items
+  const buildSongPlaylistItem = (song: NonNullable<AiChatResponse['songResult']>): PlaylistItem => {
+    const slides = generateSlidesFromLyrics(
+      song.rawLyrics,
+      previewState.typography.displayMode,
+      previewState.typography.longTextPolicy
+    );
+    return {
+      id: `ai-preview-song-${Date.now()}`,
+      type: 'song',
+      title: song.title,
+      subtitle: song.artist || 'Tim Pujian',
+      rawLyrics: song.rawLyrics,
+      slides:
+        slides.length > 0
+          ? slides
+          : [
+              {
+                id: `ai-sl-0-${Date.now()}`,
+                label: 'Lirik',
+                sectionType: 'verse',
+                text: song.rawLyrics,
+                lines: song.rawLyrics.split('\n').filter(Boolean),
+              },
+            ],
+      backgroundUrl: DEFAULT_SONG_BG,
+      backgroundType: 'image',
+    };
+  };
+
+  const buildBiblePlaylistItem = (title: string, verses: BibleVerse[]): PlaylistItem => ({
+    id: `ai-preview-bible-${Date.now()}`,
+    type: 'bible',
+    title,
+    subtitle: verses[0]?.versionCode || 'TB',
+    slides: verses.map((v, idx) => ({
+      id: `ai-bv-${idx}-${Date.now()}`,
+      label: `${v.bookName} ${v.chapter}:${v.verse}`,
+      sectionType: 'scripture',
+      text: `${v.verse}. ${v.text}`,
+      lines: [`${v.verse}. ${v.text}`],
+      reference: `${v.bookName} ${v.chapter}:${v.verse}`,
+      bibleVersion: v.versionCode || 'TB',
+    })),
+    backgroundUrl: DEFAULT_BIBLE_BG,
+    backgroundType: 'image',
+  });
+
+  const handlePreviewSongDirect = (song: NonNullable<AiChatResponse['songResult']>) => {
+    const item = buildSongPlaylistItem(song);
+    sendPlaylistItemToPreview(item, 0);
+    setRightPanelTab('preview');
+    notify(`"${song.title}" ditampilkan langsung di Preview (tanpa menyimpan ke database).`);
+  };
+
+  const handleLiveSongDirect = (song: NonNullable<AiChatResponse['songResult']>) => {
+    const item = buildSongPlaylistItem(song);
+    void sendItemDirectlyToLive(item, 0);
+    setRightPanelTab('preview');
+    notify(`"${song.title}" langsung tayang ke Live Proyektor.`);
+  };
+
+  const handleScheduleSongDirect = async (song: NonNullable<AiChatResponse['songResult']>) => {
+    const item = buildSongPlaylistItem(song);
+    await addToPlaylist(item);
+    sendPlaylistItemToPreview(item, 0);
+    setRightPanelTab('preview');
+  };
+
+  const handleSaveSongToLibrary = async (msgId: string, song: NonNullable<AiChatResponse['songResult']>) => {
+    setSavingMsgId(msgId);
+    try {
+      const created = await api.createSong({
+        title: song.title,
+        artist: song.artist || 'Tim Pujian',
+        category: song.category || 'Pujian & Penyembahan',
+        theme: song.theme || 'Pujian & Penyembahan',
+        language: 'Indonesia',
+        rawLyrics: song.rawLyrics,
+        notes: 'Ditambahkan dari Chatbot AI',
+      });
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msgId ? { ...m, savedSongId: created.id } : m))
+      );
+      notify(`Lagu "${song.title}" berhasil disimpan ke Database Lagu baru.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal menyimpan lagu baru.');
+    } finally {
+      setSavingMsgId(null);
+    }
+  };
+
+  const handlePreviewVerses = (label: string, verses: BibleVerse[], startIndex = 0) => {
+    if (verses.length === 0) return;
+    const item = buildBiblePlaylistItem(label, verses);
+    sendPlaylistItemToPreview(item, startIndex);
+    setRightPanelTab('preview');
+    notify(`${label} ditampilkan di Preview.`);
+  };
+
+  const handleLiveVerses = (label: string, verses: BibleVerse[], startIndex = 0) => {
+    if (verses.length === 0) return;
+    const item = buildBiblePlaylistItem(label, verses);
+    void sendItemDirectlyToLive(item, startIndex);
+    setRightPanelTab('preview');
+  };
+
+  const handleScheduleVerses = async (label: string, verses: BibleVerse[]) => {
+    if (verses.length === 0) return;
+    const item = buildBiblePlaylistItem(label, verses);
+    await addToPlaylist(item);
+    sendPlaylistItemToPreview(item, 0);
+    setRightPanelTab('preview');
+  };
+
   const applyBackdropToTarget = (url: string, target: 'preview' | 'live' | 'all') => {
-    const clearBg = (item: PlaylistItem): PlaylistItem => ({
+    const applyTo = (item: PlaylistItem): PlaylistItem => ({
       ...item,
       backgroundUrl: url,
       backgroundType: 'image',
       slides: item.slides.map((s) => ({ ...s, backgroundUrl: undefined, backgroundType: undefined })),
     });
     if (target === 'preview') {
-      setPreviewState((p) => (p.item ? { ...p, item: clearBg(p.item) } : p));
+      setPreviewState((p) => (p.item ? { ...p, item: applyTo(p.item) } : p));
+      setRightPanelTab('preview');
       notify('Latar belakang dipasang di Preview.');
     } else if (target === 'live' && liveState.item) {
-      void updateLive({ item: clearBg(liveState.item), activeMediaUrl: null, activeMediaType: null });
+      void updateLive({ item: applyTo(liveState.item), activeMediaUrl: null, activeMediaType: null });
       notify('Latar belakang dipasang langsung ke Live Proyektor.');
     } else if (target === 'all') {
-      const updated = playlist.map(clearBg);
+      const updated = playlist.map(applyTo);
       void setPlaylistAndSync(updated);
-      setPreviewState((p) => (p.item ? { ...p, item: clearBg(p.item) } : p));
-      if (liveState.item) void updateLive({ item: clearBg(liveState.item) });
-      notify(`Latar belakang diterapkan ke seluruh ${updated.length} item Schedule.`);
+      setPreviewState((p) => (p.item ? { ...p, item: applyTo(p.item) } : p));
+      if (liveState.item) void updateLive({ item: applyTo(liveState.item) });
+      notify(`Latar diterapkan ke seluruh ${updated.length} item Schedule.`);
     }
   };
 
-  const handleBuildSermon = async () => {
-    setErrorMsg(null);
-    setSermonLoading(true);
+  const handleSendMessage = async (overrideText?: string, overrideMode?: AiChatMode) => {
+    const text = (overrideText ?? inputText).trim();
+    const activeMode = overrideMode ?? mode;
+    if (!text || sending) return;
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      text,
+      timestamp: nowTimeStr(),
+    };
+
+    const historyPayload = messages
+      .filter((m) => m.id !== 'welcome-ai')
+      .slice(-8)
+      .map((m) => ({ role: m.role, text: m.text }));
+
+    setMessages((prev) => [...prev, userMsg]);
+    if (!overrideText) setInputText('');
+    setSending(true);
+
     try {
-      const res = await api.buildSermonSlides(sermonNotes, sermonTitle);
-      setSermonResult(res);
-      notify(`Berhasil membuat ${res.slides.length} slide khotbah.`);
+      const res = await api.sendAiChat({
+        message: text,
+        mode: activeMode,
+        versionId: bibleVersionId,
+        history: historyPayload,
+      });
+
+      const assistantMsg: ChatMessage = {
+        id: `ai-${Date.now()}`,
+        role: 'assistant',
+        text: res.reply,
+        timestamp: nowTimeStr(),
+        intent: res.intent,
+        activeModel: res.activeModel,
+        offlineFallback: res.offlineFallback,
+        songResult: res.songResult,
+        bibleResult: res.bibleResult,
+        sermonResult: res.sermonResult,
+        announcementResult: res.announcementResult,
+        backdropResult: res.backdropResult,
+        savedSongId: res.songResult?.existingSongId || null,
+      };
+      setMessages((prev) => [...prev, assistantMsg]);
+      if (res.activeModel) setActiveModelLabel(res.activeModel);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat slide khotbah');
-    } finally {
-      setSermonLoading(false);
-    }
-  };
-
-  const handleGenerateBackdrop = async () => {
-    setErrorMsg(null);
-    setBgLoading(true);
-    try {
-      const res = await api.generateFreeBackdrop({ prompt: bgPrompt, mood: bgMood });
-      setBgResult(res);
-      notify(`Latar "${res.title}" berhasil dibuat gratis & disimpan ke Media Library.`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mendesain latar belakang');
-    } finally {
-      setBgLoading(false);
-    }
-  };
-
-  const handleBuildAnnouncements = async () => {
-    setErrorMsg(null);
-    setAnnLoading(true);
-    try {
-      const res = await api.buildAnnouncementSlides(annRaw);
-      setAnnResult(res);
-      notify(`Warta Jemaat (${res.slides.length} slide) siap ditayangkan.`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal memformat warta jemaat');
-    } finally {
-      setAnnLoading(false);
-    }
-  };
-
-  const handleRunAssistant = async () => {
-    setErrorMsg(null);
-    setAssistantLoading(true);
-    try {
-      const [worshipRes, designRes] = await Promise.all([
-        api.runWorshipAssistant(assistantPrompt),
-        api.runDesignAssistant(assistantPrompt, 'worship_theme'),
+      const errMsg = err instanceof Error ? err.message : 'Gagal menghubungi Chatbot AI.';
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: 'assistant',
+          text: `Terjadi kendala: ${errMsg}`,
+          timestamp: nowTimeStr(),
+        },
       ]);
-      setAssistantResult(worshipRes);
-      setDesignResult(designRes.result);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menjalankan asisten ibadah');
     } finally {
-      setAssistantLoading(false);
+      setSending(false);
     }
+  };
+
+  const handleToggleVoice = () => {
+    if (listening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
+
+    if (!SpeechRec) {
+      notify('Browser tidak mendukung input suara. Ketik langsung di kolom chat.');
+      return;
+    }
+
+    const rec = new SpeechRec() as {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onerror: (() => void) | null;
+      onend: (() => void) | null;
+      start: () => void;
+      stop: () => void;
+    };
+    rec.lang = 'id-ID';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (ev) => {
+      const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+      if (transcript) {
+        setInputText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      }
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
   };
 
   const handleAddProvider = async (e: React.FormEvent) => {
@@ -174,515 +474,812 @@ export function AiStudioPage() {
       });
       notify('Provider AI lokal ditambahkan.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menambah provider');
+      notify(err instanceof Error ? err.message : 'Gagal menambah provider.');
     }
   };
 
+  const previewSlides = previewState.item?.slides ?? [];
+  const activePreviewSlide = previewSlides[previewState.slideIndex] ?? null;
+  const nextPreviewSlideItem = previewSlides[previewState.slideIndex + 1] ?? null;
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-            Google AI Church Studio (Gratis)
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Alat bantu cerdas berbasis Google AI gratis (Gemini 4 Hydrogen) yang terhubung langsung ke Schedule, Proyektor, dan database Alkitab lokal
-          </p>
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-h-[calc(100vh-5.5rem)]">
+      {/* LEFT / MAIN COLUMN: UNIFIED CHATBOT AI WORKSPACE */}
+      <section className="lg:col-span-7 xl:col-span-8 flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] overflow-hidden min-h-[600px] max-h-[calc(100vh-5.5rem)]">
+        {/* Clean Workspace Header */}
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <h1 className="font-display text-base font-bold text-slate-900 dark:text-white leading-tight">
+              Chatbot AI
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+              <span>Model: {activeModelLabel}</span>
+              <span aria-hidden="true"> · </span>
+              <span>{geminiConfigured ? 'Google AI Aktif' : 'Mode Lokal + Pencarian Online'}</span>
+              <span aria-hidden="true"> · </span>
+              <span>Lirik, Alkitab, Slide, Latar &amp; Chat Umum</span>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              type="button"
+              size="sm"
+              variant={rightPanelTab === 'settings' ? 'default' : 'outline'}
+              className="h-8 text-xs whitespace-nowrap"
+              onClick={() => setRightPanelTab(rightPanelTab === 'settings' ? 'preview' : 'settings')}
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              {rightPanelTab === 'settings' ? 'Lihat Preview' : 'Pengaturan AI'}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-8 text-xs whitespace-nowrap"
+              onClick={() =>
+                setMessages([
+                  {
+                    id: `welcome-${Date.now()}`,
+                    role: 'assistant',
+                    timestamp: nowTimeStr(),
+                    text: 'Percakapan baru dimulai. Ketik judul lagu, referensi ayat singkat (mis. "maz 1 1-10"), catatan khotbah, atau pertanyaan umum apa saja.',
+                  },
+                ])
+              }
+              title="Mulai percakapan baru"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Reset
+            </Button>
+          </div>
         </div>
-        <Button size="sm" variant="outline" onClick={() => setActivePage('easyworship')}>
-          Kembali ke Konsol Live
-        </Button>
-      </div>
 
-      {/* Tabs */}
-      <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#121521] w-fit border border-slate-200 dark:border-slate-800">
-        {(
-          [
-            ['sermon', 'Slide Khotbah AI', FileText],
-            ['backdrop', 'Desain Latar 16:9 Gratis', ImageIcon],
-            ['announcement', 'Warta & Live Alert', Megaphone],
-            ['worship', 'Asisten Ibadah', Sparkles],
-            ['providers', 'Provider AI', Settings2],
-          ] as const
-        ).map(([k, label, Icon]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => {
-              setTab(k);
-              setErrorMsg(null);
-            }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-              tab === k
-                ? 'bg-violet-600 text-white'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Icon className="h-3.5 w-3.5" /> {label}
-          </button>
-        ))}
-      </div>
-
-      {errorMsg && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 text-xs text-rose-700 dark:text-rose-200">
-          {errorMsg}
-        </div>
-      )}
-
-      {/* TAB 1: SERMON SLIDE GENERATOR */}
-      {tab === 'sermon' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <Card className="lg:col-span-5">
-            <CardHeader>
-              <CardTitle>Pembuat Slide Khotbah Otomatis</CardTitle>
-              <CardDescription>
-                Tempel catatan khotbah pendeta — Google AI akan memecahnya menjadi slide ringkas &amp; memverifikasi referensi ayat dari Alkitab lokal
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <Input
-                value={sermonTitle}
-                onChange={(e) => setSermonTitle(e.target.value)}
-                placeholder="Judul Khotbah"
-              />
-              <Textarea
-                rows={7}
-                value={sermonNotes}
-                onChange={(e) => setSermonNotes(e.target.value)}
-                placeholder="Tempel poin atau catatan khotbah di sini..."
-              />
-              <Button onClick={() => void handleBuildSermon()} disabled={sermonLoading} className="w-full" variant="live">
-                <Sparkles className="h-4 w-4" />
-                {sermonLoading ? 'Menyusun Slide Khotbah...' : 'Buat Slide Khotbah'}
-              </Button>
-            </CardContent>
-          </Card>
-
-          <Card className="lg:col-span-7">
-            <CardHeader className="flex flex-row items-center justify-between gap-2">
-              <div>
-                <CardTitle>Pratinjau Slide Khotbah</CardTitle>
-                <CardDescription>Siap kirim langsung ke Schedule atau Preview Konsol Live</CardDescription>
-              </div>
-              {sermonResult && (
-                <div className="flex gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={async () => {
-                      const item: PlaylistItem = {
-                        id: `sermon-${Date.now()}`,
-                        type: 'sermon',
-                        title: sermonResult.title,
-                        subtitle: 'Khotbah',
-                        slides: sermonResult.slides,
-                        backgroundUrl: '/src/assets/images/bg_worship_abstract_waves_1795844117461.jpg',
-                        backgroundType: 'image',
-                      };
-                      await addToPlaylist(item);
-                      sendPlaylistItemToPreview(item, 0);
-                      setActivePage('easyworship');
+        {/* Conversation Stream */}
+        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+          {/* Quick Action Starters when fresh */}
+          {messages.length <= 1 && (
+            <div className="space-y-2 pb-1">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Coba perintah cepat:
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_PROMPTS.map((qp) => (
+                  <button
+                    key={qp.label}
+                    type="button"
+                    onClick={() => {
+                      setMode(qp.mode);
+                      void handleSendMessage(qp.prompt, qp.mode);
                     }}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] hover:border-violet-500 text-xs text-slate-700 dark:text-slate-200 transition-colors text-left"
                   >
-                    <ListPlus className="h-3.5 w-3.5" /> Kirim ke Schedule
-                  </Button>
-                </div>
-              )}
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {sermonResult ? (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {sermonResult.slides.map((sl, idx) => (
-                      <div
-                        key={sl.id}
-                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3 space-y-1"
-                      >
-                        <p className="text-[11px] font-bold text-cyan-700 dark:text-cyan-400">
-                          {idx + 1}. {sl.label}
-                        </p>
-                        <p className="text-xs text-slate-800 dark:text-slate-100 whitespace-pre-line">{sl.text}</p>
-                        {sl.reference && (
-                          <p className="text-[10px] text-violet-600 dark:text-violet-300 font-medium">{sl.reference}</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                  {sermonResult.verifiedVerses.length > 0 && (
-                    <div className="rounded-xl border border-cyan-500/30 bg-cyan-50 dark:bg-cyan-950/20 p-3 space-y-1.5 text-xs">
-                      <p className="font-semibold text-cyan-800 dark:text-cyan-300">
-                        Ayat Terverifikasi dari Database Alkitab Lokal ({sermonResult.verifiedVerses.length}):
-                      </p>
-                      {sermonResult.verifiedVerses.map((v, i) => (
-                        <p key={i} className="text-slate-700 dark:text-slate-200">
-                          <strong>
-                            {v.bookName} {v.chapter}:{v.verse} ({v.versionCode})
-                          </strong>{' '}
-                          — {v.text}
-                        </p>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <p className="text-xs text-slate-500 py-10 text-center">
-                  Masukkan catatan khotbah di sebelah kiri lalu klik &quot;Buat Slide Khotbah&quot;.
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      {/* TAB 2: FREE 16:9 SANCTUARY BACKDROP DESIGNER */}
-      {tab === 'backdrop' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <Card className="lg:col-span-5">
-            <CardHeader>
-              <CardTitle>Desainer Latar Ibadah 16:9 Gratis</CardTitle>
-              <CardDescription>
-                Google AI merancang komposisi warna, cahaya lembut, dan area kontras gelap HD 1920×1080 tanpa perlu paket API berbayar
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <Textarea rows={4} value={bgPrompt} onChange={(e) => setBgPrompt(e.target.value)} />
-              <select
-                value={bgMood}
-                onChange={(e) => setBgMood(e.target.value as 'worship' | 'praise' | 'scripture' | 'sermon' | 'communion')}
-                className="w-full h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0E111B] px-3 text-xs"
-              >
-                <option value="worship">Penyembahan (Teduh &amp; Kontemplatif)</option>
-                <option value="praise">Pujian (Hangat &amp; Bersemangat)</option>
-                <option value="scripture">Pembacaan Alkitab (Biru Samudra)</option>
-                <option value="sermon">Khotbah (Minimalis Bersih)</option>
-                <option value="communion">Perjamuan Kudus (Khidmat)</option>
-              </select>
-              <Button onClick={() => void handleGenerateBackdrop()} disabled={bgLoading} className="w-full" variant="live">
-                <Wand2 className="h-4 w-4" />
-                {bgLoading ? 'Mendesain Latar 16:9...' : 'Desain Latar Ibadah Gratis'}
-              </Button>
-            </CardContent>
-          </Card>
-
-          <Card className="lg:col-span-7">
-            <CardHeader>
-              <CardTitle>Pratinjau Latar HD 1920×1080</CardTitle>
-              <CardDescription>Otomatis tersimpan di Media Library dan siap diterapkan ke Preview / Live</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {bgResult ? (
-                <div className="space-y-3">
-                  <div className="aspect-video rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-black">
-                    <img src={bgResult.url} alt={bgResult.title} className="w-full h-full object-cover" />
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-slate-900 dark:text-white">{bgResult.title}</span>
-                      <div className="flex items-center gap-1">
-                        {bgResult.palette.map((hex) => (
-                          <span
-                            key={hex}
-                            className="w-4 h-4 rounded border border-white/20"
-                            style={{ backgroundColor: hex }}
-                            title={hex}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      <Button size="sm" variant="outline" onClick={() => applyBackdropToTarget(bgResult.url, 'preview')}>
-                        Pasang di Preview
-                      </Button>
-                      <Button size="sm" variant="live" onClick={() => applyBackdropToTarget(bgResult.url, 'live')}>
-                        Pasang di Live
-                      </Button>
-                      <Button size="sm" variant="secondary" onClick={() => applyBackdropToTarget(bgResult.url, 'all')}>
-                        Terapkan ke Semua Schedule
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="aspect-video rounded-xl border border-dashed border-slate-300 dark:border-slate-800 flex items-center justify-center text-xs text-slate-500">
-                  Hasil desain latar ibadah 16:9 akan muncul di sini.
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      {/* TAB 3: ANNOUNCEMENT & LIVE ALERT */}
-      {tab === 'announcement' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <Card className="lg:col-span-5">
-            <CardHeader>
-              <CardTitle>Format Warta Jemaat &amp; Live Alert</CardTitle>
-              <CardDescription>
-                Ubah teks warta dari WhatsApp menjadi slide proyektor yang rapi sekaligus baris pengumuman Live Alert
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <Textarea rows={7} value={annRaw} onChange={(e) => setAnnRaw(e.target.value)} />
-              <Button onClick={() => void handleBuildAnnouncements()} disabled={annLoading} className="w-full" variant="live">
-                <Megaphone className="h-4 w-4" />
-                {annLoading ? 'Memformat Warta...' : 'Buat Slide Warta & Live Alert'}
-              </Button>
-            </CardContent>
-          </Card>
-
-          <Card className="lg:col-span-7">
-            <CardHeader className="flex flex-row items-center justify-between gap-2">
-              <div>
-                <CardTitle>Hasil Slide Warta &amp; Live Alert</CardTitle>
-                <CardDescription>Kirim ke Schedule atau tampilkan langsung sebagai pita Alert proyektor</CardDescription>
+                    {qp.label}
+                  </button>
+                ))}
               </div>
-              {annResult && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={async () => {
-                    await addToPlaylist({
-                      id: `ann-${Date.now()}`,
-                      type: 'announcement',
-                      title: annResult.title,
-                      slides: annResult.slides,
-                      backgroundUrl: '/src/assets/images/bg_worship_golden_sky_1795844115592.jpg',
-                      backgroundType: 'image',
-                    });
-                    setActivePage('easyworship');
-                  }}
-                >
-                  <Send className="h-3.5 w-3.5" /> Masukkan ke Schedule
-                </Button>
-              )}
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {annResult ? (
-                <>
-                  {annResult.shortAlert && (
-                    <div className="rounded-xl border border-amber-500/40 bg-amber-50 dark:bg-amber-950/25 p-3 flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
-                          Saran Teks Live Alert (Lower-Third):
-                        </p>
-                        <p className="text-xs text-slate-800 dark:text-amber-100 mt-0.5">{annResult.shortAlert}</p>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="live"
-                        onClick={() => {
-                          void updateLive({ alertMessage: annResult.shortAlert, alertVisible: true });
-                          notify('Live Alert aktif di proyektor!');
-                        }}
-                      >
-                        <Bell className="h-3.5 w-3.5" /> Tampilkan Alert
-                      </Button>
-                    </div>
-                  )}
-                  <div className="space-y-2">
-                    {annResult.slides.map((sl, i) => (
-                      <div
-                        key={sl.id}
-                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3"
-                      >
-                        <p className="text-[11px] font-bold text-violet-700 dark:text-violet-300">
-                          Slide {i + 1} · {sl.label}
-                        </p>
-                        <p className="text-xs text-slate-800 dark:text-slate-100 mt-0.5 whitespace-pre-line">{sl.text}</p>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <p className="text-xs text-slate-500 py-10 text-center">
-                  Tempel warta jemaat di kiri lalu klik &quot;Buat Slide Warta &amp; Live Alert&quot;.
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      {/* TAB 4: WORSHIP & DESIGN ASSISTANT */}
-      {tab === 'worship' && (
-        <div className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle>Asisten Ibadah &amp; Konsep Visual (Terhubung Database Lokal)</CardTitle>
-              <CardDescription>
-                Menyusun rencana liturgi, memilih ayat terverifikasi SQLite, lagu lokal, dan rekomendasi palet desain
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col sm:flex-row gap-2">
-              <Input
-                value={assistantPrompt}
-                onChange={(e) => setAssistantPrompt(e.target.value)}
-                placeholder='Contoh: "Persiapkan ibadah Minggu bertema pengharapan"'
-              />
-              <Button onClick={() => void handleRunAssistant()} disabled={assistantLoading} variant="live">
-                <Sparkles className="h-4 w-4" />
-                {assistantLoading ? 'Menyusun...' : 'Siapkan Rencana Ibadah'}
-              </Button>
-            </CardContent>
-          </Card>
-
-          {assistantResult && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-sm text-cyan-700 dark:text-cyan-400">
-                    Referensi Terverifikasi Database Lokal
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-3 text-xs">
-                  <div>
-                    <p className="font-semibold text-slate-500 mb-1.5">Ayat Alkitab Relevan:</p>
-                    <div className="space-y-1.5">
-                      {assistantResult.verifiedDatabaseVerses.map((v, i) => (
-                        <div key={i} className="rounded-lg bg-slate-50 dark:bg-[#0B0D14] border border-slate-200 dark:border-slate-800 p-2">
-                          <p className="font-semibold text-cyan-700 dark:text-cyan-300">
-                            {v.book_name} {v.chapter}:{v.verse} ({v.version_code})
-                          </p>
-                          <p className="text-slate-700 dark:text-slate-200 mt-0.5">{v.text}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-slate-500 mb-1.5">Lagu Koleksi Lokal:</p>
-                    <div className="space-y-1">
-                      {assistantResult.verifiedLocalSongs.map((s) => (
-                        <div key={s.id} className="rounded-lg bg-slate-50 dark:bg-[#0B0D14] border border-slate-200 dark:border-slate-800 p-2 flex justify-between">
-                          <span className="font-medium text-slate-900 dark:text-white">{s.title}</span>
-                          <span className="text-slate-500">{s.theme}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-sm text-violet-700 dark:text-violet-300">
-                    {assistantResult.generativePlan.serviceTitle}
-                  </CardTitle>
-                  {designResult && (
-                    <CardDescription>
-                      Tipografi: {designResult.recommendedFont} · {designResult.typographyAdvice}
-                    </CardDescription>
-                  )}
-                </CardHeader>
-                <CardContent className="space-y-3 text-xs">
-                  {assistantResult.generativePlan.liturgySummary && (
-                    <div>
-                      <p className="font-semibold text-slate-700 dark:text-slate-300 mb-1">Urutan Ibadah:</p>
-                      <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-slate-300">
-                        {assistantResult.generativePlan.liturgySummary.map((item, idx) => (
-                          <li key={idx}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {designResult && (
-                    <div className="rounded-lg bg-slate-50 dark:bg-[#0B0D14] border border-slate-200 dark:border-slate-800 p-2.5 space-y-2">
-                      <p className="font-semibold text-cyan-700 dark:text-cyan-400">Ide Latar Visual:</p>
-                      <p className="text-slate-700 dark:text-slate-200">{designResult.imagePrompt}</p>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          setBgPrompt(designResult.imagePrompt);
-                          setTab('backdrop');
-                        }}
-                      >
-                        Desain Latar Ini Gratis
-                      </Button>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
             </div>
           )}
-        </div>
-      )}
 
-      {/* TAB 5: AI PROVIDERS */}
-      {tab === 'providers' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <Card className="lg:col-span-7">
-            <CardHeader>
-              <CardTitle>Daftar Provider AI</CardTitle>
-              <CardDescription>
-                Google AI Gratis (server-managed) aktif otomatis; Anda juga dapat menambahkan Ollama atau Stable Diffusion lokal offline
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-2.5">
-              {providers.map((p) => (
-                <div
-                  key={p.id}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3.5 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold flex items-center gap-2 text-slate-900 dark:text-white">
-                      {p.name}
-                      {p.isDefault && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
-                    </p>
-                    <p className="text-xs text-slate-500 font-mono truncate">
-                      {p.providerType} · {p.model} · {p.endpoint}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {!p.isDefault && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={async () => {
-                          await api.setDefaultAiProvider(p.id);
-                          setProviders(await api.getAiProviders());
-                          notify(`${p.name} dijadikan provider default.`);
-                        }}
-                      >
-                        Jadikan Default
-                      </Button>
-                    )}
-                    {p.id !== 'prov-gemini' && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={async () => {
-                          await api.deleteAiProvider(p.id);
-                          setProviders(await api.getAiProviders());
-                        }}
-                      >
-                        <Trash2 className="h-4 w-4 text-rose-500" />
-                      </Button>
-                    )}
-                  </div>
+          {messages.map((msg) => {
+            const isUser = msg.role === 'user';
+            return (
+              <div
+                key={msg.id}
+                className={`flex flex-col gap-1.5 ${isUser ? 'items-end' : 'items-start'}`}
+              >
+                <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                  <span className="font-medium text-slate-600 dark:text-slate-300">
+                    {isUser ? 'Operator' : 'Chatbot AI'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">{msg.timestamp}</span>
+                  {!isUser && msg.activeModel && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-[10px]">{msg.activeModel}</span>
+                    </>
+                  )}
                 </div>
-              ))}
-            </CardContent>
-          </Card>
 
-          <Card className="lg:col-span-5">
-            <CardHeader>
-              <CardTitle>Tambah Provider Lokal / LAN</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <form onSubmit={handleAddProvider} className="space-y-3">
+                <div
+                  className={`max-w-[92%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-line ${
+                    isUser
+                      ? 'bg-violet-600 text-white'
+                      : 'border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  {msg.text}
+                </div>
+
+                {/* RICH RESULT 1: SONG LYRICS (DIRECT PREVIEW WITHOUT SAVING + OPTIONAL SAVE AS NEW SONG) */}
+                {msg.songResult && (
+                  <div className="w-full max-w-[95%] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E111B] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {msg.songResult.title}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          <span>{msg.songResult.artist}</span>
+                          <span aria-hidden="true"> · </span>
+                          <span>{msg.songResult.category}</span>
+                          {msg.songResult.sources[0]?.title && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span>{msg.songResult.sources[0].title}</span>
+                            </>
+                          )}
+                          {msg.songResult.removedDuplicates > 0 && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="text-emerald-600 dark:text-emerald-400">
+                                {msg.songResult.removedDuplicates} duplikat dibersihkan
+                              </span>
+                            </>
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="live"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => handlePreviewSongDirect(msg.songResult!)}
+                        >
+                          <Eye className="h-3.5 w-3.5" /> Tampilkan di Preview
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => handleLiveSongDirect(msg.songResult!)}
+                        >
+                          <Send className="h-3.5 w-3.5" /> Go Live
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => void handleScheduleSongDirect(msg.songResult!)}
+                        >
+                          <ListPlus className="h-3.5 w-3.5" /> + Schedule
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={Boolean(msg.savedSongId) || savingMsgId === msg.id}
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => void handleSaveSongToLibrary(msg.id, msg.songResult!)}
+                        >
+                          {savingMsgId === msg.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : msg.savedSongId ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                          ) : (
+                            <Save className="h-3.5 w-3.5" />
+                          )}
+                          {msg.savedSongId ? 'Tersimpan di Lagu' : 'Simpan ke Lagu Baru'}
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-[#090B12] p-3 max-h-56 overflow-y-auto text-xs leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-line font-sans">
+                      {msg.songResult.rawLyrics}
+                    </div>
+                  </div>
+                )}
+
+                {/* RICH RESULT 2: BIBLE VERSES */}
+                {msg.bibleResult && msg.bibleResult.verses.length > 0 && (
+                  <div className="w-full max-w-[95%] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E111B] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                          {msg.bibleResult.referenceLabel}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {msg.bibleResult.verses.length} ayat ditemukan · Klik salah satu ayat untuk Preview cepat
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="live"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() =>
+                            handlePreviewVerses(msg.bibleResult!.referenceLabel, msg.bibleResult!.verses, 0)
+                          }
+                        >
+                          <Eye className="h-3.5 w-3.5" /> Tampilkan di Preview
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() =>
+                            handleLiveVerses(msg.bibleResult!.referenceLabel, msg.bibleResult!.verses, 0)
+                          }
+                        >
+                          <Send className="h-3.5 w-3.5" /> Go Live
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() =>
+                            void handleScheduleVerses(msg.bibleResult!.referenceLabel, msg.bibleResult!.verses)
+                          }
+                        >
+                          <ListPlus className="h-3.5 w-3.5" /> + Schedule
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800/80 border border-slate-200/80 dark:border-slate-800 rounded-lg bg-slate-50 dark:bg-[#090B12]">
+                      {msg.bibleResult.verses.map((v, idx) => (
+                        <button
+                          key={v.id || `${v.bookName}-${v.chapter}-${v.verse}-${idx}`}
+                          type="button"
+                          onClick={() =>
+                            handlePreviewVerses(msg.bibleResult!.referenceLabel, msg.bibleResult!.verses, idx)
+                          }
+                          className="w-full text-left px-3 py-2 hover:bg-violet-500/10 transition-colors flex items-start gap-2.5 text-xs"
+                        >
+                          <span className="font-mono font-semibold text-cyan-700 dark:text-cyan-400 shrink-0 tabular-nums">
+                            {v.bookName} {v.chapter}:{v.verse}
+                          </span>
+                          <span className="text-slate-700 dark:text-slate-200 leading-relaxed">{v.text}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* RICH RESULT 3: SERMON SLIDES */}
+                {msg.sermonResult && (
+                  <div className="w-full max-w-[95%] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E111B] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                          {msg.sermonResult.title}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {msg.sermonResult.slides.length} slide khotbah siap tayang
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="live"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => {
+                            const item: PlaylistItem = {
+                              id: `ai-sermon-${Date.now()}`,
+                              type: 'sermon',
+                              title: msg.sermonResult!.title,
+                              subtitle: 'Khotbah',
+                              slides: msg.sermonResult!.slides,
+                              backgroundUrl: DEFAULT_SERMON_BG,
+                              backgroundType: 'image',
+                            };
+                            sendPlaylistItemToPreview(item, 0);
+                            setRightPanelTab('preview');
+                            notify(`Slide khotbah "${item.title}" ditampilkan di Preview.`);
+                          }}
+                        >
+                          <Eye className="h-3.5 w-3.5" /> Tampilkan di Preview
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={async () => {
+                            const item: PlaylistItem = {
+                              id: `ai-sermon-${Date.now()}`,
+                              type: 'sermon',
+                              title: msg.sermonResult!.title,
+                              subtitle: 'Khotbah',
+                              slides: msg.sermonResult!.slides,
+                              backgroundUrl: DEFAULT_SERMON_BG,
+                              backgroundType: 'image',
+                            };
+                            await addToPlaylist(item);
+                            sendPlaylistItemToPreview(item, 0);
+                            setRightPanelTab('preview');
+                          }}
+                        >
+                          <ListPlus className="h-3.5 w-3.5" /> + Schedule
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {msg.sermonResult.slides.map((sl, i) => (
+                        <div
+                          key={sl.id}
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090B12] p-2.5 text-xs space-y-1"
+                        >
+                          <p className="font-semibold text-cyan-700 dark:text-cyan-400 tabular-nums">
+                            {i + 1}. {sl.label}
+                          </p>
+                          <p className="text-slate-700 dark:text-slate-200 whitespace-pre-line">{sl.text}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* RICH RESULT 4: ANNOUNCEMENT & LIVE ALERT */}
+                {msg.announcementResult && (
+                  <div className="w-full max-w-[95%] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E111B] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                          {msg.announcementResult.title}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {msg.announcementResult.slides.length} slide pengumuman
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="live"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => {
+                            const item: PlaylistItem = {
+                              id: `ai-ann-${Date.now()}`,
+                              type: 'announcement',
+                              title: msg.announcementResult!.title,
+                              slides: msg.announcementResult!.slides,
+                              backgroundUrl: DEFAULT_ANN_BG,
+                              backgroundType: 'image',
+                            };
+                            sendPlaylistItemToPreview(item, 0);
+                            setRightPanelTab('preview');
+                            notify('Slide warta ditampilkan di Preview.');
+                          }}
+                        >
+                          <Eye className="h-3.5 w-3.5" /> Tampilkan di Preview
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => {
+                            void updateLive({
+                              alertMessage: msg.announcementResult!.shortAlert,
+                              alertVisible: true,
+                            });
+                            notify('Live Alert aktif di proyektor!');
+                          }}
+                        >
+                          <Bell className="h-3.5 w-3.5" /> Tayangkan Alert
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() =>
+                            void addToPlaylist({
+                              id: `ai-ann-${Date.now()}`,
+                              type: 'announcement',
+                              title: msg.announcementResult!.title,
+                              slides: msg.announcementResult!.slides,
+                              backgroundUrl: DEFAULT_ANN_BG,
+                              backgroundType: 'image',
+                            })
+                          }
+                        >
+                          <ListPlus className="h-3.5 w-3.5" /> + Schedule
+                        </Button>
+                      </div>
+                    </div>
+                    {msg.announcementResult.shortAlert && (
+                      <p className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-500/30 rounded-lg px-3 py-2">
+                        Live Alert: {msg.announcementResult.shortAlert}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* RICH RESULT 5: 16:9 BACKDROP */}
+                {msg.backdropResult && (
+                  <div className="w-full max-w-[95%] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E111B] p-3.5 space-y-3">
+                    <div className="aspect-video rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-black">
+                      <img
+                        src={msg.backdropResult.url}
+                        alt={msg.backdropResult.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white">
+                          {msg.backdropResult.title}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {msg.backdropResult.designNote}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => applyBackdropToTarget(msg.backdropResult!.url, 'preview')}
+                        >
+                          Pasang di Preview
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="live"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => applyBackdropToTarget(msg.backdropResult!.url, 'live')}
+                        >
+                          Pasang di Live
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => applyBackdropToTarget(msg.backdropResult!.url, 'all')}
+                        >
+                          Semua Schedule
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {sending && (
+            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <Loader2 className="h-4 w-4 animate-spin text-violet-500" />
+              <span>Chatbot AI sedang memproses...</span>
+            </div>
+          )}
+          <div ref={chatEndRef} />
+        </div>
+
+        {/* Bottom Mode Switcher & Composer */}
+        <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#0D101A] p-3 space-y-2.5 shrink-0">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {MODE_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const active = mode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setMode(opt.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? 'bg-violet-600 text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSendMessage();
+            }}
+            className="flex items-end gap-2"
+          >
+            <Textarea
+              rows={2}
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSendMessage();
+                }
+              }}
+              placeholder={activeModeMeta.placeholder}
+              className="flex-1 min-h-[44px] max-h-32 resize-none text-sm bg-white dark:bg-[#111420]"
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant={listening ? 'destructive' : 'outline'}
+              className="h-11 w-11 p-0 shrink-0"
+              onClick={handleToggleVoice}
+              title={listening ? 'Hentikan input suara' : 'Bicara ke Chatbot AI (Bahasa Indonesia)'}
+              aria-label="Input suara"
+            >
+              {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              variant="live"
+              disabled={sending || !inputText.trim()}
+              className="h-11 px-4 text-xs whitespace-nowrap shrink-0"
+            >
+              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              Kirim
+            </Button>
+          </form>
+        </div>
+      </section>
+
+      {/* RIGHT COLUMN: LIVE PREVIEW MONITOR + UNIFIED AI SETTINGS & MODELS */}
+      <aside className="lg:col-span-5 xl:col-span-4 flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111420] overflow-hidden max-h-[calc(100vh-5.5rem)]">
+        {/* 2-Tab Header */}
+        <div className="px-3 pt-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setRightPanelTab('preview')}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 whitespace-nowrap transition-colors ${
+              rightPanelTab === 'preview'
+                ? 'border-violet-600 dark:border-violet-400 text-violet-700 dark:text-white'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Monitor className="h-3.5 w-3.5" />
+            <span>Preview Proyektor</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setRightPanelTab('settings')}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 whitespace-nowrap transition-colors ${
+              rightPanelTab === 'settings'
+                ? 'border-violet-600 dark:border-violet-400 text-violet-700 dark:text-white'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>Pengaturan &amp; Model</span>
+          </button>
+        </div>
+
+        {/* TAB 1: INSTANT PREVIEW MONITOR (DIRECTLY CONNECTED TO EASYWORSHIP PREVIEW & LIVE) */}
+        {rightPanelTab === 'preview' && (
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-3 flex flex-col">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <p className="font-semibold text-slate-900 dark:text-white truncate">
+                  {previewState.item ? previewState.item.title : 'Preview Kosong'}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {previewSlides.length > 0
+                    ? `Slide ${previewState.slideIndex + 1} / ${previewSlides.length}`
+                    : 'Klik "Tampilkan di Preview" dari hasil chat'}
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-[11px] whitespace-nowrap shrink-0"
+                onClick={() => setActivePage('easyworship')}
+              >
+                Konsol Live
+              </Button>
+            </div>
+
+            {/* 16:9 Real Projector Preview */}
+            <div className="aspect-video w-full rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-black shrink-0">
+              <SlideCanvas
+                slide={activePreviewSlide}
+                nextSlideText={nextPreviewSlideItem?.text ?? null}
+                typography={previewState.typography}
+                fallbackBackgroundUrl={activePreviewSlide?.backgroundUrl || previewState.item?.backgroundUrl}
+                fallbackBackgroundType={activePreviewSlide?.backgroundType || previewState.item?.backgroundType}
+                churchName={settings.general.churchName}
+                scale={0.24}
+              />
+            </div>
+
+            {/* Quick Slide Navigation & Go Live */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 px-2.5 text-xs"
+                  disabled={previewSlides.length <= 1}
+                  onClick={prevPreviewSlide}
+                >
+                  <ChevronLeft className="h-4 w-4" /> Prev
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 px-2.5 text-xs"
+                  disabled={previewSlides.length <= 1}
+                  onClick={nextPreviewSlide}
+                >
+                  Next <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="live"
+                className="h-8 px-3.5 text-xs whitespace-nowrap"
+                disabled={!previewState.item}
+                onClick={() => void takePreviewToLive()}
+              >
+                <Send className="h-3.5 w-3.5" /> Go Live
+              </Button>
+            </div>
+
+            {/* Clickable Slides List */}
+            {previewSlides.length > 0 ? (
+              <div className="flex-1 overflow-y-auto space-y-1.5 pr-0.5">
+                {previewSlides.map((sl, idx) => {
+                  const isActive = idx === previewState.slideIndex;
+                  return (
+                    <button
+                      key={sl.id || idx}
+                      type="button"
+                      onClick={() => setPreviewState((p) => ({ ...p, slideIndex: idx }))}
+                      className={`w-full text-left rounded-lg border p-2.5 text-xs transition-colors ${
+                        isActive
+                          ? 'border-violet-500 bg-violet-50 dark:bg-violet-950/30 text-slate-900 dark:text-white'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <p className="text-[10px] font-semibold text-cyan-700 dark:text-cyan-400 tabular-nums">
+                        {idx + 1}. {sl.label}
+                      </p>
+                      <p className="mt-0.5 line-clamp-2 whitespace-pre-line">{sl.text}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex-1 rounded-lg border border-dashed border-slate-200 dark:border-slate-800 p-4 flex items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400">
+                Hasil lirik lagu atau ayat Alkitab yang Anda klik &quot;Tampilkan di Preview&quot; akan langsung muncul di sini dan siap dikirim ke Proyektor Live.
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: ALL AI SETTINGS, SERVER API KEY STATUS, ALL GEMINI MODELS & LOCAL PROVIDERS */}
+        {rightPanelTab === 'settings' && (
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
+            {/* Bible Version used by Chatbot AI */}
+            <div className="space-y-1.5">
+              <label className="font-semibold text-slate-900 dark:text-white block">
+                Versi Alkitab untuk Pencarian AI
+              </label>
+              <select
+                value={bibleVersionId}
+                onChange={(e) => setBibleVersionId(e.target.value)}
+                className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0D14] text-slate-900 dark:text-slate-100 px-2.5 text-xs"
+              >
+                {bibleVersions.length > 0 ? (
+                  bibleVersions.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.code} — {v.name}
+                    </option>
+                  ))
+                ) : (
+                  <option value="tb-id">TB — Terjemahan Baru (Indonesia)</option>
+                )}
+              </select>
+            </div>
+
+            {/* Live Gemini Models & Server-Managed API Key Status */}
+            <GeminiModelsPanel
+              compact
+              onModelChanged={(modelId) => {
+                setActiveModelLabel(modelId);
+                api.getAiProviders().then(setProviders).catch(() => {});
+              }}
+            />
+
+            {/* Local / LAN AI Providers */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
+              <div>
+                <h3 className="font-semibold text-slate-900 dark:text-white text-xs">
+                  Provider AI Terdaftar (Cloud &amp; Offline Lokal)
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Tambahkan Ollama atau server AI lokal LAN gereja jika dibutuhkan.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                {providers.map((p) => (
+                  <div
+                    key={p.id}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-2.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
+                        <span className="truncate">{p.name}</span>
+                        {p.isDefault && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />}
+                      </p>
+                      <p className="text-[11px] text-slate-500 font-mono truncate">
+                        {p.model} · {p.providerType}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {!p.isDefault && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-[11px]"
+                          onClick={async () => {
+                            await api.setDefaultAiProvider(p.id);
+                            setProviders(await api.getAiProviders());
+                            notify(`${p.name} dijadikan default.`);
+                          }}
+                        >
+                          Default
+                        </Button>
+                      )}
+                      {p.id !== 'prov-gemini' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 w-7 p-0"
+                          onClick={async () => {
+                            await api.deleteAiProvider(p.id);
+                            setProviders(await api.getAiProviders());
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <form onSubmit={handleAddProvider} className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <p className="font-semibold text-slate-900 dark:text-white text-[11px]">
+                  Tambah Provider Lokal / LAN
+                </p>
                 <Input
                   value={newProvider.name}
                   onChange={(e) => setNewProvider({ ...newProvider, name: e.target.value })}
                   placeholder="Nama Provider (mis. Ollama Gereja)"
+                  className="h-8 text-xs"
                   required
                 />
                 <select
                   value={newProvider.providerType}
                   onChange={(e) =>
-                    setNewProvider({ ...newProvider, providerType: e.target.value as AIProviderConfig['providerType'] })
+                    setNewProvider({
+                      ...newProvider,
+                      providerType: e.target.value as AIProviderConfig['providerType'],
+                    })
                   }
-                  className="w-full h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0E111B] px-3 text-xs"
+                  className="w-full h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0D14] px-2.5 text-xs"
                 >
                   <option value="ollama">Ollama (Offline Lokal)</option>
                   <option value="stable_diffusion">Stable Diffusion WebUI (Offline)</option>
@@ -693,22 +1290,24 @@ export function AiStudioPage() {
                   value={newProvider.endpoint}
                   onChange={(e) => setNewProvider({ ...newProvider, endpoint: e.target.value })}
                   placeholder="http://127.0.0.1:11434"
+                  className="h-8 text-xs"
                   required
                 />
                 <Input
                   value={newProvider.model}
                   onChange={(e) => setNewProvider({ ...newProvider, model: e.target.value })}
                   placeholder="Nama Model"
+                  className="h-8 text-xs"
                   required
                 />
-                <Button type="submit" className="w-full">
-                  <Plus className="h-4 w-4" /> Tambah Provider
+                <Button type="submit" size="sm" variant="outline" className="w-full h-8 text-xs">
+                  <Plus className="h-3.5 w-3.5" /> Tambah Provider
                 </Button>
               </form>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+            </div>
+          </div>
+        )}
+      </aside>
     </div>
   );
 }

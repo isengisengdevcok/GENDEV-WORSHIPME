@@ -81,6 +81,7 @@ export function ProjectorOutputView() {
   }, [liveState.activeMediaType, liveState.activeMediaUrl, liveState.mediaIsPlaying, liveState.mediaVolume]);
 
   const currentSlide = liveState.item?.slides?.[liveState.slideIndex] ?? null;
+  const nextSlide = liveState.item?.slides?.[liveState.slideIndex + 1] ?? null;
   // When nothing is pushed Live yet (and operator hasn't turned on Black/Clear/Video), show clean church welcome logo
   const standbyLogo =
     !currentSlide &&
@@ -109,6 +110,7 @@ export function ProjectorOutputView() {
       )}
       <SlideCanvas
         slide={currentSlide}
+        nextSlideText={nextSlide?.text ?? null}
         fallbackBackgroundUrl={liveState.item?.backgroundUrl}
         fallbackBackgroundType={liveState.item?.backgroundType}
         typography={liveState.typography}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BIBLE_BOOKS,
+  formatIndonesianBibleRefVerbose,
   parseAndValidateBibleImport,
   parseIndonesianBibleVoiceQuery,
   replaceIndonesianSpokenNumbers,
@@ -17,6 +18,57 @@ describe('Bible Engine & Indonesian Voice Search Parser', () => {
     expect(replaceIndonesianSpokenNumbers('dua puluh tiga')).toBe('23');
     expect(replaceIndonesianSpokenNumbers('enam belas')).toBe('16');
     expect(replaceIndonesianSpokenNumbers('seratus sembilan belas')).toBe('119');
+  });
+
+  it('parses shorthand Bible queries instantaneously (e.g., maz 1 1-10 -> Mazmur Pasal 1 Ayat 1-10)', () => {
+    const maz = parseIndonesianBibleVoiceQuery('maz 1 1-10');
+    expect(maz.intent).toBe('reference');
+    expect(maz.bookName).toBe('Mazmur');
+    expect(maz.chapter).toBe(1);
+    expect(maz.verse).toBe(1);
+    expect(maz.verseEnd).toBe(10);
+    expect(formatIndonesianBibleRefVerbose(maz)).toBe('Mazmur Pasal 1 Ayat 1-10');
+
+    const mazPrefix = parseIndonesianBibleVoiceQuery('mazm 1 1-10');
+    expect(mazPrefix.intent).toBe('reference');
+    expect(mazPrefix.bookName).toBe('Mazmur');
+    expect(mazPrefix.chapter).toBe(1);
+    expect(mazPrefix.verse).toBe(1);
+    expect(mazPrefix.verseEnd).toBe(10);
+
+    const yoh = parseIndonesianBibleVoiceQuery('yoh 3 16');
+    expect(yoh.intent).toBe('reference');
+    expect(yoh.bookName).toBe('Yohanes');
+    expect(yoh.chapter).toBe(3);
+    expect(yoh.verse).toBe(16);
+    expect(formatIndonesianBibleRefVerbose(yoh)).toBe('Yohanes Pasal 3 Ayat 16');
+
+    const fil = parseIndonesianBibleVoiceQuery('fil 4 13');
+    expect(fil.intent).toBe('reference');
+    expect(fil.bookName).toBe('Filipi');
+    expect(fil.chapter).toBe(4);
+    expect(fil.verse).toBe(13);
+
+    const kor = parseIndonesianBibleVoiceQuery('1 kor 13 4-8');
+    expect(kor.intent).toBe('reference');
+    expect(kor.bookName).toBe('1 Korintus');
+    expect(kor.chapter).toBe(13);
+    expect(kor.verse).toBe(4);
+    expect(kor.verseEnd).toBe(8);
+
+    const why = parseIndonesianBibleVoiceQuery('why 21 1-4');
+    expect(why.intent).toBe('reference');
+    expect(why.bookName).toBe('Wahyu');
+    expect(why.chapter).toBe(21);
+    expect(why.verse).toBe(1);
+    expect(why.verseEnd).toBe(4);
+
+    const kpr = parseIndonesianBibleVoiceQuery('kpr 2 1-4');
+    expect(kpr.intent).toBe('reference');
+    expect(kpr.bookName).toBe('Kisah Para Rasul');
+    expect(kpr.chapter).toBe(2);
+    expect(kpr.verse).toBe(1);
+    expect(kpr.verseEnd).toBe(4);
   });
 
   it('parses Indonesian Bible voice references, multi-chapter ranges, and thematic queries', () => {

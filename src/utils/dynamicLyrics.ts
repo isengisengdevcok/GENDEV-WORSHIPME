@@ -22,6 +22,7 @@ export const DEFAULT_TYPOGRAPHY: TypographyConfig = {
   safeAreaPaddingPct: 8,
   displayMode: 'single_line',
   longTextPolicy: 'shrink_then_split',
+  uppercaseLyrics: false,
   transition: 'fade',
   transitionDurationMs: 260,
 };
@@ -225,6 +226,48 @@ export function generateSlidesFromLyrics(
   const slides: SlideContent[] = [];
   const maxSafeChars = longTextPolicy === 'auto_split' ? 42 : 68;
 
+  if (mode === 'progressive') {
+    // Single-Container Progressive Lyrics Display (Dual-Line Preview):
+    // Every slide displays the active line in crisp focus + previews the upcoming next line directly underneath.
+    const flatLines: Array<{ label: string; type: SlideContent['sectionType']; line: string; idxInSec: number; totalInSec: number }> = [];
+    for (const sec of sections) {
+      const expanded: string[] = [];
+      for (const ln of sec.lines) {
+        const parts =
+          longTextPolicy === 'auto_split' || (longTextPolicy === 'shrink_then_split' && ln.length > 68)
+            ? splitLineAtWordBoundary(ln, maxSafeChars)
+            : [ln];
+        expanded.push(...parts);
+      }
+      expanded.forEach((piece, idxInSec) => {
+        flatLines.push({
+          label: sec.label,
+          type: sec.type,
+          line: piece,
+          idxInSec,
+          totalInSec: expanded.length,
+        });
+      });
+    }
+
+    flatLines.forEach((entry, i) => {
+      const nextLine = flatLines[i + 1]?.line || '';
+      slides.push({
+        id: `slide-${i + 1}`,
+        label: `${entry.label} (${entry.idxInSec + 1}/${entry.totalInSec})`,
+        sectionType: entry.type,
+        text: entry.line,
+        lines: nextLine ? [entry.line, nextLine] : [entry.line],
+        nextLinePreview: nextLine || undefined,
+        progressiveIndex: entry.idxInSec,
+        backgroundUrl,
+        backgroundType,
+      });
+    });
+
+    return slides;
+  }
+
   for (const sec of sections) {
     if (mode === 'single_line') {
       sec.lines.forEach((ln) => {
@@ -253,20 +296,6 @@ export function generateSlidesFromLyrics(
           sectionType: sec.type,
           text: pair.join('\n'),
           lines: pair,
-          backgroundUrl,
-          backgroundType,
-        });
-      }
-    } else if (mode === 'progressive') {
-      // Progressive reveals 1 line at a time while keeping prior lines dimmed/visible
-      for (let i = 0; i < sec.lines.length; i++) {
-        slides.push({
-          id: `slide-${slides.length + 1}`,
-          label: `${sec.label} (${i + 1}/${sec.lines.length})`,
-          sectionType: sec.type,
-          text: sec.lines.join('\n'),
-          lines: sec.lines,
-          progressiveIndex: i,
           backgroundUrl,
           backgroundType,
         });
@@ -329,7 +358,8 @@ export function computeDynamicLayout(
   const maxWidth = viewportWidth * safeFactor;
   const maxHeight = viewportHeight * safeFactor;
 
-  const inputLines = rawText
+  const normalizedText = typography.uppercaseLyrics ? rawText.toUpperCase() : rawText;
+  const inputLines = normalizedText
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean);
