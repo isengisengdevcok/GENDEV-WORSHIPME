@@ -6,17 +6,57 @@ export interface DisplayMonitorInfo {
   isPrimary: boolean;
 }
 
+export type AppViewMode = 'operator' | 'projector' | 'stage' | 'remote';
+
+interface TauriInternalsLike {
+  invoke?: (cmd: string, args?: unknown) => Promise<unknown>;
+  metadata?: {
+    currentWindow?: {
+      label?: string;
+    };
+  };
+}
+
+function getTauriInternals(): TauriInternalsLike | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { __TAURI_INTERNALS__?: TauriInternalsLike }).__TAURI_INTERNALS__;
+}
+
 export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+/**
+ * Resolves the active window view mode reliably across BOTH Web browsers (`/?view=projector`)
+ * and Tauri v2 desktop windows (`window.__WORSHIPME_VIEW__` injected via initialization_script
+ * or Tauri's native window label).
+ */
+export function getCurrentViewMode(): AppViewMode {
+  if (typeof window === 'undefined') return 'operator';
+
+  const params = new URLSearchParams(window.location.search);
+  const queryView = params.get('view');
+  if (queryView === 'projector' || queryView === 'stage' || queryView === 'remote') {
+    return queryView;
+  }
+
+  const injectedView = (window as unknown as { __WORSHIPME_VIEW__?: string }).__WORSHIPME_VIEW__;
+  if (injectedView === 'projector' || injectedView === 'stage' || injectedView === 'remote') {
+    return injectedView;
+  }
+
+  const tauriLabel = getTauriInternals()?.metadata?.currentWindow?.label;
+  if (tauriLabel === 'projector' || tauriLabel === 'stage') {
+    return tauriLabel;
+  }
+
+  return 'operator';
 }
 
 export async function getAvailableMonitors(): Promise<DisplayMonitorInfo[]> {
   if (isTauriDesktop()) {
     try {
-      const win = window as unknown as {
-        __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
-      };
-      const monitors = await win.__TAURI_INTERNALS__?.invoke('list_monitors');
+      const monitors = await getTauriInternals()?.invoke?.('list_monitors');
       if (Array.isArray(monitors) && monitors.length > 0) {
         return monitors as DisplayMonitorInfo[];
       }
@@ -34,10 +74,7 @@ export async function getAvailableMonitors(): Promise<DisplayMonitorInfo[]> {
 export async function openTauriOutputWindow(kind: 'projector' | 'stage', monitorId: string): Promise<boolean> {
   if (!isTauriDesktop()) return false;
   try {
-    const win = window as unknown as {
-      __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
-    };
-    await win.__TAURI_INTERNALS__?.invoke('open_output_window', { kind, monitorId });
+    await getTauriInternals()?.invoke?.('open_output_window', { kind, monitorId });
     return true;
   } catch {
     return false;
@@ -47,11 +84,38 @@ export async function openTauriOutputWindow(kind: 'projector' | 'stage', monitor
 export async function closeTauriOutputWindow(kind: 'projector' | 'stage'): Promise<boolean> {
   if (!isTauriDesktop()) return false;
   try {
-    const win = window as unknown as {
-      __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
-    };
-    await win.__TAURI_INTERNALS__?.invoke('close_output_window', { kind });
+    await getTauriInternals()?.invoke?.('close_output_window', { kind });
     return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function setTauriOutputFullscreen(kind: 'projector' | 'stage', fullscreen: boolean): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  try {
+    const res = await getTauriInternals()?.invoke?.('set_output_fullscreen', { kind, fullscreen });
+    return Boolean(res);
+  } catch {
+    return false;
+  }
+}
+
+export async function isTauriOutputFullscreen(kind: 'projector' | 'stage'): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  try {
+    const res = await getTauriInternals()?.invoke?.('is_output_fullscreen', { kind });
+    return Boolean(res);
+  } catch {
+    return false;
+  }
+}
+
+export async function isTauriOutputWindowOpen(kind: 'projector' | 'stage'): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  try {
+    const res = await getTauriInternals()?.invoke?.('is_output_window_open', { kind });
+    return Boolean(res);
   } catch {
     return false;
   }

@@ -289,8 +289,8 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     let fallbackPollTimer: number | null = null;
     let stopped = false;
 
-    const params = new URLSearchParams(window.location.search);
-    const isStandaloneDisplay = params.get('view') === 'projector' || params.get('view') === 'stage';
+    const currentView = getCurrentViewMode();
+    const isStandaloneDisplay = currentView === 'projector' || currentView === 'stage';
     const isTauriStandaloneOrigin =
       window.location.protocol === 'tauri:' ||
       window.location.protocol === 'file:' ||
@@ -334,17 +334,18 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     connectWs();
 
     if (isStandaloneDisplay) {
+      const pollIntervalMs = isTauriStandaloneOrigin ? 350 : 1200;
       fallbackPollTimer = window.setInterval(() => {
         if (!ws || ws.readyState !== WebSocket.OPEN) {
           api
             .getPresentationState()
             .then((data) => {
-              if (data?.liveState) setLiveState(data.liveState);
-              if (data?.stageState) setStageState(data.stageState);
+              if (data?.liveState) setLiveState((prev) => ({ ...prev, ...data.liveState }));
+              if (data?.stageState) setStageState((prev) => ({ ...prev, ...data.stageState }));
             })
             .catch(() => {});
         }
-      }, 1500);
+      }, pollIntervalMs);
     }
 
     return () => {

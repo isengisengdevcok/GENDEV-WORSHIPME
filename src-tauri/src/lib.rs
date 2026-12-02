@@ -38,10 +38,22 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    let app = window.app_handle();
+                    let _ = presentation::close_output_window(app, "projector");
+                    let _ = presentation::close_output_window(app, "stage");
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::list_monitors,
             commands::open_output_window,
             commands::close_output_window,
+            commands::set_output_fullscreen,
+            commands::is_output_fullscreen,
+            commands::is_output_window_open,
             commands::get_app_data_dir,
             commands::store_secret,
             commands::read_secret,

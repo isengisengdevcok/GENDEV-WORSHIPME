@@ -18,6 +18,21 @@ pub fn close_output_window(app: AppHandle, kind: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn set_output_fullscreen(app: AppHandle, kind: String, fullscreen: bool) -> Result<bool, String> {
+    presentation::set_output_fullscreen(&app, &kind, fullscreen)
+}
+
+#[tauri::command]
+pub fn is_output_fullscreen(app: AppHandle, kind: String) -> Result<bool, String> {
+    presentation::is_output_fullscreen(&app, &kind)
+}
+
+#[tauri::command]
+pub fn is_output_window_open(app: AppHandle, kind: String) -> bool {
+    presentation::is_output_window_open(&app, &kind)
+}
+
+#[tauri::command]
 pub fn get_app_data_dir(app: AppHandle) -> Result<String, String> {
     app.path()
         .app_data_dir()

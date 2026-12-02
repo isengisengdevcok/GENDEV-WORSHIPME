@@ -17,6 +17,7 @@ import { HelpAboutPage } from '@/src/pages/HelpAboutPage';
 import { ProjectorOutputView } from '@/src/pages/ProjectorOutputView';
 import { StageDisplayCanvas } from '@/src/pages/StageDisplayView';
 import { RemoteMobileView } from '@/src/pages/RemoteMobileView';
+import { getCurrentViewMode } from '@/src/services/platform';
 
 function MainRouter() {
   const { activePage } = useWorshipStore();
@@ -91,8 +92,7 @@ class AppErrorBoundary extends React.Component<
 }
 
 export default function App() {
-  const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-  const viewMode = params?.get('view');
+  const viewMode = getCurrentViewMode();
 
   return (
     <AppErrorBoundary>
