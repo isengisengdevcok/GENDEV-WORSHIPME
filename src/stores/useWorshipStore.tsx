@@ -242,11 +242,15 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
 
     api.getSettings().then((s) => {
       if (s && typeof s === 'object' && s.appearance && s.general) {
+        const mergedTypography: TypographyConfig = {
+          ...DEFAULT_TYPOGRAPHY,
+          ...(s.typography || {}),
+        };
         setSettings((prev) => ({
           general: { ...prev.general, ...s.general },
           appearance: { ...prev.appearance, ...s.appearance },
           display: { ...prev.display, ...(s.display || {}) },
-          typography: { ...prev.typography, ...(s.typography || {}) },
+          typography: mergedTypography,
           bible: { ...prev.bible, ...(s.bible || {}) },
           voice: { ...prev.voice, ...(s.voice || {}) },
           media: { ...prev.media, ...(s.media || {}) },
@@ -254,6 +258,10 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
           network: { ...prev.network, ...(s.network || {}) },
           shortcuts: { ...prev.shortcuts, ...(s.shortcuts || {}) },
           updates: { ...prev.updates, ...(s.updates || {}) },
+        }));
+        setPreviewState((prev) => ({
+          ...prev,
+          typography: mergedTypography,
         }));
       }
     }).catch(() => {});
@@ -469,12 +477,18 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
       isLogoScreen: false,
       isEmergencyScreen: false,
     });
-    setFocusedDeck('live');
+    setFocusedDeck('preview');
     notify(`Ditayangkan ke Live: ${previewState.item.title}`);
   }, [notify, previewState, updateLive]);
 
   const sendItemDirectlyToLive = useCallback(
     async (item: PlaylistItem, slideIndex = 0) => {
+      setPreviewState((prev) => ({
+        ...prev,
+        item,
+        slideIndex,
+        progressiveStep: 0,
+      }));
       await updateLive({
         item,
         slideIndex,
@@ -488,7 +502,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
         isLogoScreen: false,
         isEmergencyScreen: false,
       });
-      setFocusedDeck('live');
+      setFocusedDeck('preview');
       notify(`Live: ${item.title}`);
     },
     [notify, previewState.typography, updateLive]
@@ -499,52 +513,61 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
       notify('Schedule kosong.');
       return;
     }
-    const currentIdx = liveState.item ? playlist.findIndex((p) => p.id === liveState.item?.id) : -1;
+    const currentIdx = previewState.item
+      ? playlist.findIndex((p) => p.id === previewState.item?.id)
+      : liveState.item
+      ? playlist.findIndex((p) => p.id === liveState.item?.id)
+      : -1;
     const nextIdx = currentIdx >= 0 ? Math.min(playlist.length - 1, currentIdx + 1) : 0;
     const targetItem = playlist[nextIdx];
     if (!targetItem) return;
     await sendItemDirectlyToLive(targetItem, 0);
-    // Classic EasyWorship behavior: queue the following item into Preview
-    const upcoming = playlist[nextIdx + 1];
-    if (upcoming) {
-      sendPlaylistItemToPreview(upcoming, 0);
-    }
-  }, [liveState.item, notify, playlist, sendItemDirectlyToLive, sendPlaylistItemToPreview]);
+  }, [liveState.item, notify, playlist, previewState.item, sendItemDirectlyToLive]);
 
   const prevScheduleItemToLive = useCallback(async () => {
     if (playlist.length === 0) {
       notify('Schedule kosong.');
       return;
     }
-    const currentIdx = liveState.item ? playlist.findIndex((p) => p.id === liveState.item?.id) : 0;
+    const currentIdx = previewState.item
+      ? playlist.findIndex((p) => p.id === previewState.item?.id)
+      : liveState.item
+      ? playlist.findIndex((p) => p.id === liveState.item?.id)
+      : 0;
     const prevIdx = Math.max(0, currentIdx - 1);
     const targetItem = playlist[prevIdx];
     if (!targetItem) return;
     await sendItemDirectlyToLive(targetItem, 0);
-  }, [liveState.item, notify, playlist, sendItemDirectlyToLive]);
+  }, [liveState.item, notify, playlist, previewState.item, sendItemDirectlyToLive]);
 
   const nextLiveSlide = useCallback(async () => {
     const slides = liveState.item?.slides ?? [];
     if (slides.length === 0) return;
     const nextIdx = Math.min(slides.length - 1, liveState.slideIndex + 1);
+    if (previewState.item?.id === liveState.item?.id) {
+      setPreviewState((prev) => ({ ...prev, slideIndex: nextIdx }));
+    }
     await updateLive({
       slideIndex: nextIdx,
       isBlackScreen: false,
       isClearScreen: false,
       isLogoScreen: false,
     });
-  }, [liveState.item, liveState.slideIndex, updateLive]);
+  }, [liveState.item, liveState.slideIndex, previewState.item?.id, updateLive]);
 
   const prevLiveSlide = useCallback(async () => {
     if (!liveState.item) return;
     const prevIdx = Math.max(0, liveState.slideIndex - 1);
+    if (previewState.item?.id === liveState.item?.id) {
+      setPreviewState((prev) => ({ ...prev, slideIndex: prevIdx }));
+    }
     await updateLive({
       slideIndex: prevIdx,
       isBlackScreen: false,
       isClearScreen: false,
       isLogoScreen: false,
     });
-  }, [liveState.item, liveState.slideIndex, updateLive]);
+  }, [liveState.item, liveState.slideIndex, previewState.item?.id, updateLive]);
 
   const updateStage = useCallback(async (patch: Partial<StageState>) => {
     const updated = await api.updateStageState(patch);
@@ -562,7 +585,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     async (item: PlaylistItem) => {
       const next = [...playlist, item];
       await setPlaylistAndSync(next);
-      notify(`Ditambahkan ke Playlist: ${item.title}`);
+      notify(`Ditambahkan ke Schedule: ${item.title}`);
     },
     [notify, playlist, setPlaylistAndSync]
   );
@@ -571,9 +594,36 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     async (next: AppSettings) => {
       setSettings(next);
       await api.saveSettings(next);
-      notify('Pengaturan tersimpan ke SQLite.');
+      const nextTyp = next.typography;
+      const reflowSongItem = (it: PlaylistItem): PlaylistItem => {
+        if (it.type !== 'song' || !it.rawLyrics?.trim()) return it;
+        return {
+          ...it,
+          slides: generateSlidesFromLyrics(it.rawLyrics, nextTyp.displayMode, nextTyp.longTextPolicy),
+        };
+      };
+
+      setPreviewState((prev) => ({
+        ...prev,
+        typography: nextTyp,
+        item: prev.item ? reflowSongItem(prev.item) : null,
+        slideIndex: 0,
+      }));
+
+      if (playlist.length > 0) {
+        const nextPlaylist = playlist.map(reflowSongItem);
+        await setPlaylistAndSync(nextPlaylist);
+      }
+
+      await updateLive({
+        typography: nextTyp,
+        item: liveState.item ? reflowSongItem(liveState.item) : liveState.item,
+        slideIndex: liveState.item?.type === 'song' ? 0 : liveState.slideIndex,
+      });
+
+      notify('Pengaturan tersimpan & langsung diterapkan ke semua lirik.');
     },
-    [notify]
+    [liveState.item, liveState.slideIndex, notify, playlist, setPlaylistAndSync, updateLive]
   );
 
   const fadeOutLiveAudio = useCallback(
@@ -620,26 +670,28 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
         (target.tagName === 'BUTTON' || target.tagName === 'A' || target.getAttribute('role') === 'button');
       const key = e.key;
 
-      if (key === 'F5' || (key === 'Enter' && focusedDeck === 'preview' && !isInteractiveTarget)) {
+      if (key === 'F5' || (key === 'Enter' && !isInteractiveTarget)) {
         e.preventDefault();
         void takePreviewToLive();
       } else if (key === settings.shortcuts.nextSlide || key === 'ArrowRight' || key === 'ArrowDown') {
         e.preventDefault();
-        if (focusedDeck === 'preview') {
-          nextPreviewSlide();
-        } else {
+        if (previewState.item && liveState.item && previewState.item.id === liveState.item.id) {
           void nextLiveSlide();
+        } else {
+          nextPreviewSlide();
         }
       } else if (key === settings.shortcuts.prevSlide || key === 'ArrowLeft' || key === 'ArrowUp') {
         e.preventDefault();
-        if (focusedDeck === 'preview') {
-          prevPreviewSlide();
-        } else {
+        if (previewState.item && liveState.item && previewState.item.id === liveState.item.id) {
           void prevLiveSlide();
+        } else {
+          prevPreviewSlide();
         }
       } else if (key === ' ' && !isInteractiveTarget) {
         e.preventDefault();
-        if (liveState.item?.slides?.length) {
+        if (previewState.item && liveState.item && previewState.item.id === liveState.item.id) {
+          void nextLiveSlide();
+        } else if (liveState.item?.slides?.length) {
           void nextLiveSlide();
         } else {
           nextPreviewSlide();
@@ -673,7 +725,6 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [
-    focusedDeck,
     liveState.isBlackScreen,
     liveState.isClearScreen,
     liveState.isEmergencyScreen,
@@ -686,6 +737,7 @@ export function WorshipProvider({ children }: { children: React.ReactNode }) {
     prevLiveSlide,
     prevPreviewSlide,
     prevScheduleItemToLive,
+    previewState.item,
     settings.shortcuts,
     takePreviewToLive,
     updateLive,

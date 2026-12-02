@@ -167,8 +167,40 @@ export function deduplicateSongLyrics(rawLyrics: string): {
     uniqueSections.push(sec);
   }
 
-  const cleanedLyrics = uniqueSections.map((s) => `[${s.label}]\n${s.lines.join('\n')}`).join('\n\n');
+  const cleanedLyrics = uniqueSections.map((s) => s.lines.join('\n')).join('\n\n');
   return { cleanedLyrics, removedSections, removedLines };
+}
+
+const STANDALONE_SECTION_MARKER_RE =
+  /^(?:\[[^\]]+\]|\((?:bait|verse|chorus|reff|refrain|bridge|pre[\s-]*chorus|intro|outro|ending|coda|tag|interlude|instrumental|musik|music|solo|vamp)[^)]*\)|(?:bait|verse|chorus|reff|refrain|bridge|pre[\s-]*chorus|intro|outro|ending|coda|tag|interlude|instrumental)\s*\d*\s*[:\-–—.]*)$/i;
+
+const INLINE_SECTION_PREFIX_RE =
+  /^(?:(?:\[(?:bait|verse|chorus|reff|refrain|bridge|pre[\s-]*chorus|intro|outro|ending|coda|tag)[^\]]*\]|\((?:bait|verse|chorus|reff|refrain|bridge|pre[\s-]*chorus|intro|outro|ending|coda|tag)[^)]*\)|(?:bait|verse|chorus|reff|refrain|bridge|pre[\s-]*chorus|intro|outro|ending|coda|tag)\s*\d*)\s*[:\-–—]+\s*)+/i;
+
+/**
+ * Removes Chorus/Bait/Verse/Reff/Bridge structural cues from lyric lines so
+ * ONLY clean singable worship lyrics ever appear on Preview or Projector screens.
+ */
+export function stripLyricStructuralMarkers(rawLine: string): string {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return '';
+  if (STANDALONE_SECTION_MARKER_RE.test(trimmed)) return '';
+  return trimmed.replace(INLINE_SECTION_PREFIX_RE, '').trim();
+}
+
+/**
+ * Splits a lyric line into crisp 2-word chunks for ultra-large far-back church legibility.
+ */
+export function splitLineIntoTwoWordChunks(line: string): string[] {
+  const words = line.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  if (words.length <= 2) return [words.join(' ')];
+
+  const chunks: string[] = [];
+  for (let i = 0; i < words.length; i += 2) {
+    chunks.push(words.slice(i, i + 2).join(' '));
+  }
+  return chunks;
 }
 
 /**
@@ -203,7 +235,10 @@ export function generateSlidesFromLyrics(
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    const headerMatch = line.match(/^\[([^\]]+)\]$/) || line.match(/^(Bait\s*\d*|Verse\s*\d*|Chorus|Reff|Bridge|Pre-Chorus|Outro)\s*:?$/i);
+    const headerMatch =
+      line.match(/^\[([^\]]+)\]$/) ||
+      line.match(/^\((Bait\s*\d*|Verse\s*\d*|Chorus\s*\d*|Reff\s*\d*|Refrain\s*\d*|Bridge\s*\d*|Pre[\s-]*Chorus\s*\d*|Intro|Outro|Ending|Coda|Tag|Interlude|Instrumental)\)$/i) ||
+      line.match(/^(Bait\s*\d*|Verse\s*\d*|Chorus\s*\d*|Reff\s*\d*|Refrain\s*\d*|Bridge\s*\d*|Pre[\s-]*Chorus\s*\d*|Intro|Outro|Ending|Coda|Tag|Interlude|Instrumental)\s*[:\-–—.]*$/i);
     if (headerMatch) {
       pushCurrent();
       currentLabel = headerMatch[1].trim();
@@ -217,7 +252,10 @@ export function generateSlidesFromLyrics(
       }
       continue;
     }
-    currentLines.push(line);
+    const cleanedLine = stripLyricStructuralMarkers(line);
+    if (cleanedLine) {
+      currentLines.push(cleanedLine);
+    }
   }
   pushCurrent();
 
@@ -225,6 +263,57 @@ export function generateSlidesFromLyrics(
 
   const slides: SlideContent[] = [];
   const maxSafeChars = longTextPolicy === 'auto_split' ? 42 : 68;
+
+  if (mode === 'two_words_progressive') {
+    // 2 Kata per Baris + 2 Baris Kebawah + Progresif Lirik:
+    // Splits lyrics into ultra-clear 2-word lines, groups 2 lines vertically per slide,
+    // and attaches the upcoming 2-word continuation lines as progressive preview below.
+    const twoWordBlocks: Array<{
+      label: string;
+      type: SlideContent['sectionType'];
+      activeLines: string[];
+      idxInSec: number;
+      totalInSec: number;
+    }> = [];
+
+    for (const sec of sections) {
+      const twoWordLines: string[] = [];
+      for (const ln of sec.lines) {
+        twoWordLines.push(...splitLineIntoTwoWordChunks(ln));
+      }
+      const secPairs: string[][] = [];
+      for (let i = 0; i < twoWordLines.length; i += 2) {
+        secPairs.push(twoWordLines.slice(i, i + 2));
+      }
+      secPairs.forEach((pair, idxInSec) => {
+        twoWordBlocks.push({
+          label: sec.label,
+          type: sec.type,
+          activeLines: pair,
+          idxInSec,
+          totalInSec: secPairs.length,
+        });
+      });
+    }
+
+    twoWordBlocks.forEach((entry, i) => {
+      const nextBlock = twoWordBlocks[i + 1];
+      const nextPreview = nextBlock ? nextBlock.activeLines.join('\n') : undefined;
+      slides.push({
+        id: `slide-${i + 1}`,
+        label: `Slide ${i + 1}`,
+        sectionType: entry.type,
+        text: entry.activeLines.join('\n'),
+        lines: entry.activeLines,
+        nextLinePreview: nextPreview,
+        progressiveIndex: entry.idxInSec,
+        backgroundUrl,
+        backgroundType,
+      });
+    });
+
+    return slides;
+  }
 
   if (mode === 'progressive') {
     // Single-Container Progressive Lyrics Display (Dual-Line Preview):

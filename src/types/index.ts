@@ -17,7 +17,8 @@ export type LyricsDisplayMode =
   | 'single_line'
   | 'double_line'
   | 'paragraph'
-  | 'progressive';
+  | 'progressive'
+  | 'two_words_progressive';
 
 export type LongTextPolicy =
   | 'shrink_then_split'

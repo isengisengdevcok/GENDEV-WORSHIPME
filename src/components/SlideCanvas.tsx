@@ -97,8 +97,34 @@ export function SlideCanvas({
   );
 
   // Never split Jadwal Pelayanan (roster) or structured Doa/Pengumuman slides into progressive single-line lyric mode
+  const isTwoWordsProgressive =
+    typography.displayMode === 'two_words_progressive' && !isRosterSlide && !isStructuredScheduleSlide(slide);
   const isProgressiveDualLine =
     typography.displayMode === 'progressive' && !isRosterSlide && !isStructuredScheduleSlide(slide);
+
+  const twoWordsData = useMemo(() => {
+    if (!slide || !isTwoWordsProgressive) return { activeLines: [] as string[], previewLines: [] as string[] };
+    const rawActive =
+      slide.lines && slide.lines.length > 0
+        ? slide.lines.slice(0, 2)
+        : (slide.text || '')
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .slice(0, 2);
+
+    const rawNextSource = slide.nextLinePreview || nextSlideText || '';
+    const rawPreview = rawNextSource
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 2);
+
+    return {
+      activeLines: rawActive.map(applyCase),
+      previewLines: rawPreview.map(applyCase),
+    };
+  }, [slide, isTwoWordsProgressive, nextSlideText, typography.uppercaseLyrics]);
 
   const progressivePair = useMemo(() => {
     if (!slide) return { activeLine: '', previewLine: '' };
@@ -122,17 +148,29 @@ export function SlideCanvas({
 
   const displayText = useMemo(() => {
     if (!slide) return '';
+    if (isTwoWordsProgressive) {
+      return twoWordsData.activeLines.join('\n');
+    }
     if (isProgressiveDualLine) {
       return progressivePair.activeLine;
     }
     return applyCase(slide.text || '');
-  }, [slide, isProgressiveDualLine, progressivePair.activeLine, typography.uppercaseLyrics]);
+  }, [slide, isTwoWordsProgressive, twoWordsData.activeLines, isProgressiveDualLine, progressivePair.activeLine, typography.uppercaseLyrics]);
 
   const layout = useMemo(
     () =>
       computeDynamicLayout(
         displayText,
-        isProgressiveDualLine
+        isTwoWordsProgressive
+          ? {
+              ...typography,
+              maxFontSize: typography.manualFontSize
+                ? typography.manualFontSize
+                : Math.max(typography.maxFontSize, 128),
+              minFontSize: Math.max(typography.minFontSize, 58),
+              safeAreaPaddingPct: Math.min(typography.safeAreaPaddingPct ?? 8, 5),
+            }
+          : isProgressiveDualLine
           ? {
               ...typography,
               maxFontSize: typography.manualFontSize
@@ -145,7 +183,7 @@ export function SlideCanvas({
         1920,
         1080
       ),
-    [displayText, typography, isProgressiveDualLine]
+    [displayText, typography, isTwoWordsProgressive, isProgressiveDualLine]
   );
 
   const previewLineLayout = useMemo(() => {
@@ -168,10 +206,11 @@ export function SlideCanvas({
   const scaledFontPx = Math.max(11, Math.round(layout.fontSize * scale));
   const scaledPreviewPx = previewLineLayout
     ? Math.max(9, Math.round(previewLineLayout.fontSize * scale))
-    : Math.max(9, Math.round(scaledFontPx * 0.64));
-  const safePadPct = isProgressiveDualLine
-    ? Math.min(typography.safeAreaPaddingPct ?? 8, 6)
-    : typography.safeAreaPaddingPct ?? 8;
+    : Math.max(9, Math.round(scaledFontPx * 0.6));
+  const safePadPct =
+    isProgressiveDualLine || isTwoWordsProgressive
+      ? Math.min(typography.safeAreaPaddingPct ?? 8, 6)
+      : typography.safeAreaPaddingPct ?? 8;
 
   const justifyContent =
     typography.verticalAlign === 'top'
@@ -484,6 +523,96 @@ export function SlideCanvas({
                       </p>
                     ))}
                   </div>
+                </div>
+              );
+            })()
+          ) : isTwoWordsProgressive ? (
+            /* 2 KATA PER BARIS + 2 BARIS KEBAWAH + PROGRESIF LANJUTAN (FRAMELESS, ULTRA-LARGE) */
+            (() => {
+              const activePx = Math.max(13, Math.round(Math.min(layout.fontSize, 134) * scale));
+              const nextPx = Math.max(10, Math.round(Math.max(46, Math.min(76, layout.fontSize * 0.56)) * scale));
+              return (
+                <div
+                  className="w-full mx-auto flex flex-col justify-center transition-all duration-300 ease-out"
+                  style={{
+                    backgroundColor:
+                      typography.textBackgroundOpacity > 0
+                        ? `rgba(0, 0, 0, ${typography.textBackgroundOpacity})`
+                        : 'transparent',
+                    borderRadius:
+                      typography.textBackgroundOpacity > 0 ? `${Math.max(8, Math.round(20 * scale))}px` : undefined,
+                    padding:
+                      typography.textBackgroundOpacity > 0
+                        ? `${Math.max(6, Math.round(24 * scale))}px ${Math.max(10, Math.round(36 * scale))}px`
+                        : '0',
+                  }}
+                >
+                  {/* 2 Active Lines (2 words per line, stacked vertically) */}
+                  <div
+                    key={`twp-active-${slide.id}-${twoWordsData.activeLines.join('|')}`}
+                    className={`flex flex-col ${transitionClass}`}
+                    style={{ rowGap: `${Math.max(3, Math.round(12 * scale))}px` }}
+                  >
+                    {twoWordsData.activeLines.map((line, i) => (
+                      <p
+                        key={i}
+                        className="leading-[1.12] whitespace-pre-wrap break-words tracking-[-0.015em]"
+                        style={{
+                          fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
+                          fontWeight: Math.max(typography.fontWeight, 800),
+                          fontSize: `${activePx}px`,
+                          color: typography.textColor,
+                          textShadow: textShadowStyle,
+                          WebkitTextStroke: textOutlineStyle,
+                        }}
+                      >
+                        {line}
+                      </p>
+                    ))}
+                  </div>
+
+                  {/* Progressive Upcoming Continuation (2 words per line, softly dimmed below) */}
+                  {twoWordsData.previewLines.length > 0 && (
+                    <div
+                      key={`twp-next-${slide.id}-${twoWordsData.previewLines.join('|')}`}
+                      className="flex flex-col transition-opacity duration-300 ease-out"
+                      style={{
+                        marginTop: `${Math.max(8, Math.round(30 * scale))}px`,
+                        rowGap: `${Math.max(2, Math.round(6 * scale))}px`,
+                      }}
+                    >
+                      {twoWordsData.previewLines.map((nextLn, i) => (
+                        <p
+                          key={i}
+                          className="leading-[1.2] whitespace-pre-wrap break-words"
+                          style={{
+                            fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
+                            fontWeight: Math.max(500, typography.fontWeight - 200),
+                            fontSize: `${nextPx}px`,
+                            color: typography.textColor,
+                            opacity: 0.56,
+                            textShadow: previewShadowStyle,
+                          }}
+                        >
+                          {nextLn}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+
+                  {slide.reference && (
+                    <p
+                      className="font-medium text-amber-200/95 tracking-wide"
+                      style={{
+                        marginTop: `${Math.max(6, Math.round(20 * scale))}px`,
+                        fontSize: `${Math.max(9, Math.round(32 * scale))}px`,
+                        textShadow: '0 2px 12px rgba(0,0,0,0.92)',
+                      }}
+                    >
+                      {slide.reference}
+                      {slide.bibleVersion ? ` (${slide.bibleVersion})` : ''}
+                    </p>
+                  )}
                 </div>
               );
             })()
