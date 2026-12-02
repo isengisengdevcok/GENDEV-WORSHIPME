@@ -18,6 +18,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { api } from '@/src/services/api';
+import { isTauriDesktop, openTauriOutputWindow } from '@/src/services/platform';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
 import { SlideCanvas } from '@/src/components/SlideCanvas';
 import { computeDynamicLayout, generateSlidesFromLyrics } from '@/src/utils/dynamicLyrics';
@@ -42,6 +43,7 @@ export function LivePresentationPage() {
     playlist,
     setPlaylistAndSync,
     addToPlaylist,
+    settings,
     notify,
   } = useWorshipStore();
 
@@ -229,6 +231,12 @@ export function LivePresentationPage() {
             href="/?view=projector"
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => {
+              if (isTauriDesktop()) {
+                e.preventDefault();
+                void openTauriOutputWindow('projector', settings.display.projectorMonitorId || 'display-2');
+              }
+            }}
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             Proyektor <ExternalLink className="h-3.5 w-3.5" />

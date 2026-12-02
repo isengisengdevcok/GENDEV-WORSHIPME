@@ -55,7 +55,13 @@ import { api } from '@/src/services/api';
 import { isTauriDesktop, openTauriOutputWindow } from '@/src/services/platform';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
 import { SlideCanvas } from '@/src/components/SlideCanvas';
+import { ScheduleItemEditorModal } from '@/src/components/ScheduleItemEditorModal';
 import { DEFAULT_TYPOGRAPHY, deduplicateSongLyrics, generateSlidesFromLyrics } from '@/src/utils/dynamicLyrics';
+import {
+  buildCustomScheduleSlides,
+  getDefaultBackgroundForScheduleKind,
+  getScheduleKindBadge,
+} from '@/src/utils/scheduleSlides';
 import {
   BIBLE_BOOKS,
   formatIndonesianBibleRefVerbose,
@@ -236,6 +242,9 @@ export function EasyWorshipConsole() {
         return 'text-violet-600 dark:text-violet-400';
       case 'scripture':
         return 'text-cyan-600 dark:text-cyan-400';
+      case 'roster':
+      case 'prayer':
+        return 'text-amber-600 dark:text-amber-400';
       case 'announcement':
       case 'sermon':
         return 'text-rose-600 dark:text-rose-400';
@@ -267,11 +276,7 @@ export function EasyWorshipConsole() {
   const [services, setServices] = useState<WorshipService[]>([]);
   const [selectedServiceId, setSelectedServiceId] = useState('');
   const [quickItemModalOpen, setQuickItemModalOpen] = useState(false);
-  const [quickItemForm, setQuickItemForm] = useState({
-    type: 'announcement' as 'announcement' | 'sermon' | 'countdown',
-    title: 'Warta Jemaat Minggu Ini',
-    content: 'Doa Malam Rabu pukul 19.00 WIB\nIbadah Pemuda Sabtu pukul 17.00 WIB',
-  });
+  const [editingScheduleItem, setEditingScheduleItem] = useState<PlaylistItem | null>(null);
   const [aiLiturgyOpen, setAiLiturgyOpen] = useState(false);
   const [aiLiturgyTopic, setAiLiturgyTopic] = useState('Pengharapan di Tengah Badai');
   const [aiLiturgyTitle, setAiLiturgyTitle] = useState('Ibadah Raya Minggu');
@@ -552,25 +557,74 @@ export function EasyWorshipConsole() {
           continue;
         }
       }
-      const mode: LyricsDisplayMode = previewState.typography.displayMode || 'single_line';
       const content = it.contentText || it.title;
+      if (it.bibleRef || it.orderType === 'bible') {
+        const mode: LyricsDisplayMode = previewState.typography.displayMode || 'single_line';
+        mapped.push({
+          id: `srv-item-${it.id}-${Date.now()}`,
+          type: 'bible',
+          title: it.title,
+          subtitle: it.bibleRef || srv.title,
+          rawLyrics: content,
+          backgroundUrl: it.backgroundUrl || '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg',
+          backgroundType: 'image',
+          operatorNotes: it.notes,
+          slides: generateSlidesFromLyrics(content, mode, previewState.typography.longTextPolicy),
+        });
+        continue;
+      }
+
+      const customKind =
+        it.orderType === 'roster'
+          ? 'roster'
+          : it.orderType === 'prayer'
+          ? 'prayer'
+          : it.orderType === 'countdown'
+          ? 'countdown'
+          : it.orderType === 'sermon'
+          ? 'sermon'
+          : 'announcement';
+
+      const id = `srv-item-${it.id}-${Date.now()}`;
       mapped.push({
-        id: `srv-item-${it.id}-${Date.now()}`,
-        type: it.bibleRef ? 'bible' : it.orderType === 'countdown' ? 'countdown' : it.orderType === 'sermon' ? 'sermon' : 'announcement',
+        id,
+        type: customKind,
         title: it.title,
-        subtitle: it.bibleRef || srv.title,
+        subtitle: srv.title,
         rawLyrics: content,
-        backgroundUrl: it.bibleRef
-          ? '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg'
-          : '/src/assets/images/bg_worship_golden_sky_1795844115592.jpg',
+        backgroundUrl: it.backgroundUrl || getDefaultBackgroundForScheduleKind(customKind),
         backgroundType: 'image',
         operatorNotes: it.notes,
-        slides: generateSlidesFromLyrics(content, mode, previewState.typography.longTextPolicy),
+        slides: buildCustomScheduleSlides(customKind, it.title, content, id),
       });
     }
     await setPlaylistAndSync(mapped);
     if (mapped[0]) sendPlaylistItemToPreview(mapped[0], 0);
     notify(`Jadwal "${srv.title}" dimuat ke Schedule (${mapped.length} item).`);
+  };
+
+  const handleSaveScheduleItemModal = async (
+    item: PlaylistItem,
+    options: { sendLive: boolean; isEdit: boolean }
+  ) => {
+    if (options.isEdit) {
+      const nextList = playlist.map((pl) => (pl.id === item.id ? item : pl));
+      await setPlaylistAndSync(nextList);
+      if (previewState.item?.id === item.id) {
+        sendPlaylistItemToPreview(item, 0);
+      }
+      if (liveState.item?.id === item.id || options.sendLive) {
+        await sendItemDirectlyToLive(item, 0);
+      }
+      notify(`Item Schedule "${item.title}" diperbarui.`);
+    } else {
+      await addToPlaylist(item);
+      sendPlaylistItemToPreview(item, 0);
+      if (options.sendLive) {
+        await sendItemDirectlyToLive(item, 0);
+      }
+      notify(`"${item.title}" ditambahkan ke Schedule.`);
+    }
   };
 
   const movePlaylistItem = (idx: number, dir: -1 | 1) => {
@@ -594,16 +648,31 @@ export function EasyWorshipConsole() {
     }
     const items = playlist.map((pl, idx) => ({
       id: `srv-saved-${idx + 1}`,
-      orderType: (pl.type === 'song' ? 'worship' : pl.type === 'bible' ? 'bible' : pl.type === 'sermon' ? 'sermon' : 'announcement') as
+      orderType: (pl.type === 'song'
+        ? 'worship'
+        : pl.type === 'bible'
+        ? 'bible'
+        : pl.type === 'roster'
+        ? 'roster'
+        : pl.type === 'prayer'
+        ? 'prayer'
+        : pl.type === 'sermon'
+        ? 'sermon'
+        : pl.type === 'countdown'
+        ? 'countdown'
+        : 'announcement') as
         | 'worship'
         | 'bible'
+        | 'roster'
+        | 'prayer'
         | 'sermon'
+        | 'countdown'
         | 'announcement',
       title: pl.title,
       durationMin: 5,
       songId: pl.sourceId,
       bibleRef: pl.type === 'bible' ? pl.subtitle : undefined,
-      contentText: pl.rawLyrics || pl.slides.map((s) => `[${s.label}]\n${s.text}`).join('\n\n'),
+      contentText: pl.rawLyrics || pl.slides.map((s) => s.text).join('\n\n'),
       notes: pl.operatorNotes,
       backgroundUrl: pl.backgroundUrl,
     }));
@@ -1922,10 +1991,14 @@ export function EasyWorshipConsole() {
               </button>
               <button
                 type="button"
-                onClick={() => setQuickItemModalOpen(true)}
+                onClick={() => {
+                  setEditingScheduleItem(null);
+                  setQuickItemModalOpen(true);
+                }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                title="Buat Jadwal Pelayanan, Doa-Doa, atau Slide Manual"
               >
-                <Plus className="h-3 w-3" /> Item
+                <Plus className="h-3 w-3" /> Buat Manual
               </button>
               {playlist.length > 0 && (
                 <button
@@ -1991,11 +2064,23 @@ export function EasyWorshipConsole() {
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 truncate pl-4 tabular-nums">
-                      {item.type} · {item.slides.length} slide
+                      {getScheduleKindBadge(item.type)} · {item.slides.length} slide
                       {isLive ? ' · Live' : isPreview ? ' · Preview' : ''}
                     </p>
                   </div>
                   <div className="flex items-center gap-0.5 shrink-0 opacity-80 group-hover:opacity-100">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingScheduleItem(item);
+                        setQuickItemModalOpen(true);
+                      }}
+                      className="p-1 rounded hover:bg-violet-500/20 text-violet-600 dark:text-violet-400"
+                      title="Edit item Schedule"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -3980,55 +4065,17 @@ export function EasyWorshipConsole() {
       </div>
 
       {/* MODALS */}
-      {/* Quick Add Schedule Item */}
-      <Dialog open={quickItemModalOpen} onOpenChange={setQuickItemModalOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Tambah Item Cepat ke Schedule</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3 mt-2">
-            <select
-              value={quickItemForm.type}
-              onChange={(e) => setQuickItemForm((p) => ({ ...p, type: e.target.value as 'announcement' | 'sermon' | 'countdown' }))}
-              className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0E111A] px-3 text-sm text-slate-900 dark:text-white"
-            >
-              <option value="announcement">Pengumuman / Warta Jemaat</option>
-              <option value="sermon">Poin Khotbah</option>
-              <option value="countdown">Countdown Slide</option>
-            </select>
-            <Input
-              value={quickItemForm.title}
-              onChange={(e) => setQuickItemForm((p) => ({ ...p, title: e.target.value }))}
-              placeholder="Judul Item"
-            />
-            <Textarea
-              rows={4}
-              value={quickItemForm.content}
-              onChange={(e) => setQuickItemForm((p) => ({ ...p, content: e.target.value }))}
-              placeholder="Isi slide..."
-            />
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setQuickItemModalOpen(false)}>Batal</Button>
-              <Button
-                onClick={async () => {
-                  await addToPlaylist({
-                    id: `pl-custom-${Date.now()}`,
-                    type: quickItemForm.type,
-                    title: quickItemForm.title,
-                    rawLyrics: quickItemForm.content,
-                    slides: generateSlidesFromLyrics(quickItemForm.content, previewState.typography.displayMode),
-                    backgroundUrl: '/src/assets/images/bg_worship_abstract_waves_1795844117461.jpg',
-                    backgroundType: 'image',
-                  });
-                  setQuickItemModalOpen(false);
-                }}
-              >
-                Tambahkan ke Schedule
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* Full Schedule Item Editor (Jadwal Pelayanan, Doa-Doa, Pengumuman, Khotbah, Edit Item) */}
+      <ScheduleItemEditorModal
+        open={quickItemModalOpen}
+        onOpenChange={(open) => {
+          setQuickItemModalOpen(open);
+          if (!open) setEditingScheduleItem(null);
+        }}
+        editingItem={editingScheduleItem}
+        typography={previewState.typography}
+        onSave={handleSaveScheduleItemModal}
+      />
 
       {/* AI Liturgy Builder Modal */}
       <Dialog open={aiLiturgyOpen} onOpenChange={setAiLiturgyOpen}>

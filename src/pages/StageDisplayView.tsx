@@ -1,10 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Maximize2, Minimize2, X } from 'lucide-react';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
 import { formatTimeHMS } from '@/src/lib/utils';
+import {
+  closeTauriOutputWindow,
+  isTauriDesktop,
+  isTauriOutputFullscreen,
+  setTauriOutputFullscreen,
+} from '@/src/services/platform';
 
 export function StageDisplayCanvas({ standalone = false }: { standalone?: boolean }) {
   const { liveState, stageState } = useWorshipStore();
   const [clock, setClock] = useState(() => new Date().toLocaleTimeString('id-ID', { hour12: false }));
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showControls, setShowControls] = useState(true);
+  const idleTimerRef = useRef<number | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const desktopMode = isTauriDesktop();
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -13,16 +25,109 @@ export function StageDisplayCanvas({ standalone = false }: { standalone?: boolea
     return () => window.clearInterval(timer);
   }, []);
 
+  const handleCloseStage = useCallback(async () => {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen?.().catch(() => {});
+    }
+    if (desktopMode) {
+      const closed = await closeTauriOutputWindow('stage');
+      if (!closed) window.close();
+    } else {
+      window.close();
+    }
+  }, [desktopMode]);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    if (desktopMode) {
+      const cur = await isTauriOutputFullscreen('stage');
+      const next = await setTauriOutputFullscreen('stage', !cur);
+      setIsFullscreen(next);
+      return;
+    }
+    if (!document.fullscreenElement) {
+      await containerRef.current?.requestFullscreen?.().catch(() => {});
+    } else {
+      await document.exitFullscreen?.().catch(() => {});
+    }
+  }, [desktopMode]);
+
+  useEffect(() => {
+    if (!standalone) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F11' || e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        void handleToggleFullscreen();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        if (desktopMode) {
+          void (async () => {
+            const cur = await isTauriOutputFullscreen('stage');
+            if (cur) {
+              await setTauriOutputFullscreen('stage', false);
+              setIsFullscreen(false);
+            } else {
+              await handleCloseStage();
+            }
+          })();
+        } else if (document.fullscreenElement) {
+          void document.exitFullscreen?.().catch(() => {});
+        } else {
+          void handleCloseStage();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    idleTimerRef.current = window.setTimeout(() => setShowControls(false), 3000);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+    };
+  }, [standalone, desktopMode, handleCloseStage, handleToggleFullscreen]);
+
+  const handleMouseMove = () => {
+    if (!standalone) return;
+    setShowControls(true);
+    if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+    idleTimerRef.current = window.setTimeout(() => setShowControls(false), 2400);
+  };
+
   const slides = liveState.item?.slides ?? [];
   const currentSlide = slides[liveState.slideIndex] ?? null;
   const nextSlide = slides[liveState.slideIndex + 1] ?? null;
 
   return (
     <div
-      className={`${
+      ref={containerRef}
+      onMouseMove={handleMouseMove}
+      onDoubleClick={standalone ? () => void handleToggleFullscreen() : undefined}
+      className={`relative ${
         standalone ? 'w-screen h-screen' : 'w-full h-full min-h-[540px] rounded-2xl border border-slate-800'
       } bg-[#06080F] text-slate-100 flex flex-col justify-between p-6 md:p-10 select-none overflow-hidden`}
     >
+      {standalone && showControls && (
+        <div
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="fixed top-4 right-4 z-50 flex items-center gap-2 rounded-xl bg-black/80 border border-white/15 p-1.5 shadow-2xl backdrop-blur-md"
+        >
+          <button
+            type="button"
+            onClick={() => void handleToggleFullscreen()}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15 transition-colors cursor-pointer"
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            <span>{isFullscreen ? 'Keluar Layar Penuh' : 'Layar Penuh'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCloseStage()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>Tutup Stage</span>
+          </button>
+        </div>
+      )}
+
       {/* Top Bar: Song / Section / Timers */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
         <div className="min-w-0">
@@ -99,7 +204,7 @@ export function StageDisplayCanvas({ standalone = false }: { standalone?: boolea
 
         {stageState.showNotes && (
           <div>
-            <p className="text-xs font-medium text-slate-400 mb-1.5">Catatan Operator & Tim Pelayanan</p>
+            <p className="text-xs font-medium text-slate-400 mb-1.5">Catatan Operator &amp; Tim Pelayanan</p>
             <p className="text-base md:text-lg text-violet-200 whitespace-pre-line">
               {stageState.stageMessage ||
                 currentSlide?.operatorNotes ||

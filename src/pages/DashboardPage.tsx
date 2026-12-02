@@ -53,8 +53,11 @@ export function DashboardPage() {
             href="/?view=projector"
             target="_blank"
             rel="noopener noreferrer"
-            onClick={() => {
-              void openTauriOutputWindow('projector', settings.display.projectorMonitorId);
+            onClick={(e) => {
+              if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+                e.preventDefault();
+                void openTauriOutputWindow('projector', settings.display.projectorMonitorId);
+              }
             }}
             className="inline-flex items-center gap-2 h-9 px-4 rounded-xl text-sm font-medium bg-gradient-to-r from-violet-600 to-blue-600 text-white hover:from-violet-500 hover:to-blue-500 whitespace-nowrap shrink-0"
           >
@@ -66,8 +69,11 @@ export function DashboardPage() {
             href="/?view=stage"
             target="_blank"
             rel="noopener noreferrer"
-            onClick={() => {
-              void openTauriOutputWindow('stage', settings.display.stageMonitorId);
+            onClick={(e) => {
+              if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+                e.preventDefault();
+                void openTauriOutputWindow('stage', settings.display.stageMonitorId);
+              }
             }}
             className="inline-flex items-center gap-2 h-9 px-4 rounded-xl text-sm font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
           >

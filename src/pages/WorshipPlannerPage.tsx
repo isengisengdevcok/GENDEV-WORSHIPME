@@ -1,17 +1,31 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   CalendarDays,
   Copy,
+  Edit3,
   FilePlus2,
+  HandHeart,
   ListMusic,
   Play,
   Plus,
   Save,
   Trash2,
+  Users,
+  X,
 } from 'lucide-react';
 import { api } from '@/src/services/api';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
 import { generateSlidesFromLyrics } from '@/src/utils/dynamicLyrics';
+import {
+  buildCustomScheduleSlides,
+  DEFAULT_PRAYER_TEXT,
+  DEFAULT_PRAYER_TITLE,
+  DEFAULT_ROSTER_TEXT,
+  DEFAULT_ROSTER_TITLE,
+  getDefaultBackgroundForScheduleKind,
+} from '@/src/utils/scheduleSlides';
 import { Button } from '@/src/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
 import { Input, Textarea } from '@/src/components/ui/input';
@@ -20,31 +34,34 @@ import type { PlaylistItem, ServiceItemType, ServiceOrderItem, Song, WorshipServ
 const LITURGY_TYPES: Array<{ value: ServiceItemType; label: string }> = [
   { value: 'countdown', label: '1. Countdown' },
   { value: 'opening', label: '2. Opening' },
-  { value: 'praise', label: '3. Praise' },
-  { value: 'worship', label: '4. Worship' },
-  { value: 'prayer', label: '5. Prayer' },
-  { value: 'bible', label: '6. Bible Reading' },
-  { value: 'sermon', label: '7. Sermon' },
-  { value: 'offering', label: '8. Offering' },
-  { value: 'announcement', label: '9. Announcement' },
-  { value: 'closing', label: '10. Closing' },
+  { value: 'roster', label: '3. Jadwal Pelayanan' },
+  { value: 'praise', label: '4. Praise' },
+  { value: 'worship', label: '5. Worship' },
+  { value: 'prayer', label: '6. Doa-Doa / Prayer' },
+  { value: 'bible', label: '7. Bible Reading' },
+  { value: 'sermon', label: '8. Sermon' },
+  { value: 'offering', label: '9. Offering' },
+  { value: 'announcement', label: '10. Announcement' },
+  { value: 'closing', label: '11. Closing' },
 ];
+
+const EMPTY_ITEM_FORM: Partial<ServiceOrderItem> = {
+  orderType: 'roster',
+  title: '',
+  durationMin: 5,
+  songId: '',
+  bibleRef: '',
+  contentText: '',
+  notes: '',
+};
 
 export function WorshipPlannerPage() {
   const { setPlaylistAndSync, sendPlaylistItemToPreview, setActivePage, settings, notify } = useWorshipStore();
   const [services, setServices] = useState<WorshipService[]>([]);
   const [songs, setSongs] = useState<Song[]>([]);
   const [selected, setSelected] = useState<WorshipService | null>(null);
-
-  const [newItem, setNewItem] = useState<Partial<ServiceOrderItem>>({
-    orderType: 'praise',
-    title: '',
-    durationMin: 5,
-    songId: '',
-    bibleRef: '',
-    contentText: '',
-    notes: '',
-  });
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [itemForm, setItemForm] = useState<Partial<ServiceOrderItem>>(EMPTY_ITEM_FORM);
 
   const loadData = useCallback(async () => {
     const [srvList, songList] = await Promise.all([api.getServices(), api.getSongs()]);
@@ -69,6 +86,8 @@ export function WorshipPlannerPage() {
     await loadData();
     const list = await api.getServices();
     setSelected(list.find((s) => s.id === created.id) ?? null);
+    setEditingItemId(null);
+    setItemForm(EMPTY_ITEM_FORM);
     notify('Susunan ibadah baru dibuat.');
   };
 
@@ -79,20 +98,79 @@ export function WorshipPlannerPage() {
     notify(`Susunan "${selected.title}" tersimpan.`);
   };
 
-  const handleAddItem = () => {
-    if (!selected || !newItem.title) return;
-    const item: ServiceOrderItem = {
-      id: `item-${Date.now()}`,
-      orderType: newItem.orderType || 'praise',
-      title: newItem.title,
-      durationMin: Number(newItem.durationMin || 5),
-      songId: newItem.songId || undefined,
-      bibleRef: newItem.bibleRef || undefined,
-      contentText: newItem.contentText || undefined,
-      notes: newItem.notes || undefined,
+  const handleStartEditItem = (item: ServiceOrderItem) => {
+    setEditingItemId(item.id);
+    setItemForm({
+      orderType: item.orderType,
+      title: item.title,
+      durationMin: item.durationMin,
+      songId: item.songId || '',
+      bibleRef: item.bibleRef || '',
+      contentText: item.contentText || '',
+      notes: item.notes || '',
+    });
+  };
+
+  const handleCancelEdit = () => {
+    setEditingItemId(null);
+    setItemForm(EMPTY_ITEM_FORM);
+  };
+
+  const handleSaveItemForm = () => {
+    if (!selected || !itemForm.title?.trim()) {
+      notify('Isi judul bagian terlebih dahulu.');
+      return;
+    }
+
+    const nextItem: ServiceOrderItem = {
+      id: editingItemId || `item-${Date.now()}`,
+      orderType: itemForm.orderType || 'announcement',
+      title: itemForm.title.trim(),
+      durationMin: Number(itemForm.durationMin || 5),
+      songId: itemForm.songId || undefined,
+      bibleRef: itemForm.bibleRef?.trim() || undefined,
+      contentText: itemForm.contentText?.trim() || undefined,
+      notes: itemForm.notes?.trim() || undefined,
     };
-    setSelected({ ...selected, items: [...selected.items, item] });
-    setNewItem({ orderType: 'praise', title: '', durationMin: 5, songId: '', bibleRef: '', contentText: '', notes: '' });
+
+    const nextItems = editingItemId
+      ? selected.items.map((it) => (it.id === editingItemId ? nextItem : it))
+      : [...selected.items, nextItem];
+
+    setSelected({ ...selected, items: nextItems });
+    setEditingItemId(null);
+    setItemForm(EMPTY_ITEM_FORM);
+    notify(editingItemId ? `Bagian "${nextItem.title}" diperbarui.` : `Bagian "${nextItem.title}" ditambahkan.`);
+  };
+
+  const moveServiceItem = (idx: number, dir: -1 | 1) => {
+    if (!selected) return;
+    const target = idx + dir;
+    if (target < 0 || target >= selected.items.length) return;
+    const copy = [...selected.items];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(target, 0, moved);
+    setSelected({ ...selected, items: copy });
+  };
+
+  const handleFillRosterTemplate = () => {
+    setItemForm((prev) => ({
+      ...prev,
+      orderType: 'roster',
+      title: DEFAULT_ROSTER_TITLE,
+      contentText: DEFAULT_ROSTER_TEXT,
+      songId: '',
+    }));
+  };
+
+  const handleFillPrayerTemplate = () => {
+    setItemForm((prev) => ({
+      ...prev,
+      orderType: 'prayer',
+      title: DEFAULT_PRAYER_TITLE,
+      contentText: DEFAULT_PRAYER_TEXT,
+      songId: '',
+    }));
   };
 
   const handlePushToPlaylist = async () => {
@@ -121,38 +199,55 @@ export function WorshipPlannerPage() {
         }
       }
 
-      const textLines = (item.contentText || item.title)
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean);
+      if (item.orderType === 'bible') {
+        const textLines = (item.contentText || item.title)
+          .split('\n\n')
+          .map((l) => l.trim())
+          .filter(Boolean);
+        playlistItems.push({
+          id: `pl-${item.id}`,
+          type: 'bible',
+          title: item.title,
+          subtitle: item.bibleRef || 'Alkitab',
+          rawLyrics: item.contentText || item.title,
+          backgroundUrl: '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg',
+          backgroundType: 'image',
+          operatorNotes: item.notes,
+          slides: textLines.map((block, idx) => ({
+            id: `${item.id}-sl-${idx}`,
+            label: item.bibleRef || item.title,
+            sectionType: 'scripture',
+            text: block,
+            lines: block.split('\n').filter(Boolean),
+            reference: item.bibleRef,
+          })),
+        });
+        continue;
+      }
+
+      const customKind =
+        item.orderType === 'roster'
+          ? 'roster'
+          : item.orderType === 'prayer'
+          ? 'prayer'
+          : item.orderType === 'sermon'
+          ? 'sermon'
+          : item.orderType === 'countdown'
+          ? 'countdown'
+          : 'announcement';
+
+      const slides = buildCustomScheduleSlides(customKind, item.title, item.contentText || item.title, `pl-${item.id}`);
 
       playlistItems.push({
         id: `pl-${item.id}`,
-        type:
-          item.orderType === 'bible'
-            ? 'bible'
-            : item.orderType === 'sermon'
-            ? 'sermon'
-            : item.orderType === 'countdown'
-            ? 'countdown'
-            : 'announcement',
+        type: customKind,
         title: item.title,
         subtitle: item.bibleRef || item.orderType,
         rawLyrics: item.contentText || item.title,
-        backgroundUrl:
-          item.orderType === 'bible'
-            ? '/src/assets/images/bg_worship_ocean_calm_1795844116168.jpg'
-            : '/src/assets/images/bg_worship_abstract_waves_1795844117461.jpg',
+        backgroundUrl: item.backgroundUrl || getDefaultBackgroundForScheduleKind(customKind),
         backgroundType: 'image',
         operatorNotes: item.notes,
-        slides: textLines.map((ln, idx) => ({
-          id: `${item.id}-sl-${idx}`,
-          label: item.orderType,
-          sectionType: item.orderType === 'bible' ? 'scripture' : item.orderType === 'sermon' ? 'sermon' : 'announcement',
-          text: ln,
-          lines: [ln],
-          reference: item.bibleRef,
-        })),
+        slides,
       });
     }
 
@@ -168,9 +263,11 @@ export function WorshipPlannerPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">Worship Planner</h1>
+          <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+            Jadwal Ibadah &amp; Editor Schedule
+          </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Susun acara ibadah lengkap, simpan sebagai template, duplikasi jadwal, dan kirim ke Presentation Playlist
+            Susun dan edit Jadwal Pelayanan, Doa-Doa, Lagu, Ayat Alkitab, dan Pengumuman secara manual lalu kirim ke Konsol Live
           </p>
         </div>
 
@@ -189,7 +286,11 @@ export function WorshipPlannerPage() {
             {services.map((srv) => (
               <button
                 key={srv.id}
-                onClick={() => setSelected(srv)}
+                onClick={() => {
+                  setSelected(srv);
+                  setEditingItemId(null);
+                  setItemForm(EMPTY_ITEM_FORM);
+                }}
                 className={`w-full text-left p-3 rounded-xl border transition-colors ${
                   selected?.id === srv.id
                     ? 'border-violet-500 bg-violet-600/10 text-slate-900 dark:text-white'
@@ -241,10 +342,10 @@ export function WorshipPlannerPage() {
                       notify('Disimpan sebagai Template.');
                     }}
                   >
-                    <FilePlus2 className="h-3.5 w-3.5" /> Save as Template
+                    <FilePlus2 className="h-3.5 w-3.5" /> Template
                   </Button>
                   <Button size="sm" variant="live" onClick={() => void handlePushToPlaylist()}>
-                    <Play className="h-3.5 w-3.5" /> Kirim ke Playlist
+                    <Play className="h-3.5 w-3.5" /> Kirim ke Konsol Live
                   </Button>
                 </div>
               </CardHeader>
@@ -268,47 +369,105 @@ export function WorshipPlannerPage() {
                   />
                 </div>
 
-                {/* Liturgy Order Items */}
+                {/* Liturgy Order Items with Edit + Reorder + Delete */}
                 <div className="space-y-2">
                   {selected.items.map((item, idx) => (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3 flex items-center justify-between gap-3"
+                      className={`rounded-xl border p-3 flex items-center justify-between gap-3 transition-colors ${
+                        editingItemId === item.id
+                          ? 'border-violet-500 bg-violet-600/10'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14]'
+                      }`}
                     >
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-cyan-600 dark:text-cyan-400 tabular-nums">
-                          {idx + 1}. {item.orderType.toUpperCase()} · {item.durationMin} menit
+                          {idx + 1}. {item.orderType === 'roster' ? 'JADWAL PELAYANAN' : item.orderType === 'prayer' ? 'DOA-DOA' : item.orderType.toUpperCase()} · {item.durationMin} menit
                         </p>
                         <p className="text-sm font-medium text-slate-900 dark:text-white truncate">{item.title}</p>
-                        {(item.bibleRef || item.notes) && (
-                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {(item.bibleRef || item.contentText || item.notes) && (
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                             {item.bibleRef ? `Ayat: ${item.bibleRef} · ` : ''}
-                            {item.notes}
+                            {item.contentText ? item.contentText.replace(/\n/g, ' | ') : item.notes}
                           </p>
                         )}
                       </div>
-                      <button
-                        onClick={() =>
-                          setSelected({ ...selected, items: selected.items.filter((i) => i.id !== item.id) })
-                        }
-                        className="p-1.5 text-slate-400 hover:text-rose-400"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditItem(item)}
+                          className="p-1.5 rounded-md text-slate-500 hover:text-violet-400 hover:bg-violet-500/10"
+                          title="Edit bagian ini"
+                        >
+                          <Edit3 className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveServiceItem(idx, -1)}
+                          className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800"
+                          title="Naikkan urutan"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveServiceItem(idx, 1)}
+                          className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800"
+                          title="Turunkan urutan"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingItemId === item.id) handleCancelEdit();
+                            setSelected({ ...selected, items: selected.items.filter((i) => i.id !== item.id) });
+                          }}
+                          className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-rose-500/10"
+                          title="Hapus bagian"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
                   ))}
+                  {selected.items.length === 0 && (
+                    <p className="text-xs text-slate-500 text-center py-6">
+                      Belum ada item di susunan ibadah ini. Gunakan editor di bawah untuk menambah Jadwal Pelayanan, Doa-Doa, atau Lagu.
+                    </p>
+                  )}
                 </div>
 
-                {/* Add Order Item Form */}
-                <div className="rounded-xl border border-slate-800 bg-[#0B0D14] p-3.5 space-y-2.5">
-                  <p className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                    <ListMusic className="h-3.5 w-3.5 text-violet-400" /> Tambah Bagian Acara Ibadah
-                  </p>
+                {/* Add / Edit Order Item Form */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                      <ListMusic className="h-3.5 w-3.5 text-violet-500" />
+                      {editingItemId ? 'Edit Bagian Acara Ibadah' : 'Tambah Bagian Acara Manual (Jadwal Pelayanan, Doa, Lagu, dll)'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleFillRosterTemplate}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 text-[11px] font-medium text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/20"
+                      >
+                        <Users className="h-3 w-3" /> Template Jadwal Pelayanan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleFillPrayerTemplate}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-violet-500/40 bg-violet-500/10 text-[11px] font-medium text-violet-600 dark:text-violet-300 hover:bg-violet-500/20"
+                      >
+                        <HandHeart className="h-3 w-3" /> Template Doa-Doa
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <select
-                      value={newItem.orderType}
-                      onChange={(e) => setNewItem({ ...newItem, orderType: e.target.value as ServiceItemType })}
-                      className="h-9 rounded-xl border border-slate-700 bg-[#121521] px-2.5 text-xs"
+                      value={itemForm.orderType}
+                      onChange={(e) => setItemForm({ ...itemForm, orderType: e.target.value as ServiceItemType })}
+                      className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121521] text-slate-900 dark:text-slate-100 px-2.5 text-xs"
                     >
                       {LITURGY_TYPES.map((lt) => (
                         <option key={lt.value} value={lt.value}>
@@ -317,21 +476,21 @@ export function WorshipPlannerPage() {
                       ))}
                     </select>
                     <Input
-                      value={newItem.title || ''}
-                      onChange={(e) => setNewItem({ ...newItem, title: e.target.value })}
-                      placeholder="Judul Bagian *"
+                      value={itemForm.title || ''}
+                      onChange={(e) => setItemForm({ ...itemForm, title: e.target.value })}
+                      placeholder="Judul Bagian (mis. IBADAH RABU 02-12-2026)"
                     />
                     <select
-                      value={newItem.songId || ''}
+                      value={itemForm.songId || ''}
                       onChange={(e) => {
                         const song = songs.find((s) => s.id === e.target.value);
-                        setNewItem({
-                          ...newItem,
+                        setItemForm({
+                          ...itemForm,
                           songId: e.target.value,
-                          title: newItem.title || song?.title || '',
+                          title: itemForm.title || song?.title || '',
                         });
                       }}
-                      className="h-9 rounded-xl border border-slate-700 bg-[#121521] px-2.5 text-xs"
+                      className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121521] text-slate-900 dark:text-slate-100 px-2.5 text-xs"
                     >
                       <option value="">-- Pilih Lagu (Opsional) --</option>
                       {songs.map((s) => (
@@ -344,27 +503,38 @@ export function WorshipPlannerPage() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <Input
-                      value={newItem.bibleRef || ''}
-                      onChange={(e) => setNewItem({ ...newItem, bibleRef: e.target.value })}
+                      value={itemForm.bibleRef || ''}
+                      onChange={(e) => setItemForm({ ...itemForm, bibleRef: e.target.value })}
                       placeholder="Referensi Ayat (mis. Yohanes 3:16)"
                     />
                     <Input
-                      value={newItem.notes || ''}
-                      onChange={(e) => setNewItem({ ...newItem, notes: e.target.value })}
+                      value={itemForm.notes || ''}
+                      onChange={(e) => setItemForm({ ...itemForm, notes: e.target.value })}
                       placeholder="Catatan operator"
                     />
                   </div>
 
                   <Textarea
-                    rows={2}
-                    value={newItem.contentText || ''}
-                    onChange={(e) => setNewItem({ ...newItem, contentText: e.target.value })}
-                    placeholder="Isi slide pengumuman / poin khotbah / countdown..."
+                    rows={6}
+                    value={itemForm.contentText || ''}
+                    onChange={(e) => setItemForm({ ...itemForm, contentText: e.target.value })}
+                    placeholder={
+                      itemForm.orderType === 'roster'
+                        ? 'IBADAH RABU 02-12-2026\nPDT: D.SIMAMORA\nWL: BUTAR-BUTAR\nMUSIK: MARE-MARE\nSINGER1: YOGI SILALAHI\nSINGER2: BR.TAMPU\nMULTIMEDIA: MORGAN MANALU\nDOA PEMBUKA: TINDAON\nDOA SYAFA\'AT: SILITONGA'
+                        : 'Ketik isi Doa-Doa / Pengumuman / Poin Khotbah... (Enter 2x untuk slide baru)'
+                    }
+                    className="font-mono text-xs"
                   />
 
-                  <div className="flex justify-end">
-                    <Button size="sm" onClick={handleAddItem}>
-                      <Plus className="h-3.5 w-3.5" /> Tambah ke Susunan
+                  <div className="flex justify-end gap-2">
+                    {editingItemId && (
+                      <Button size="sm" variant="outline" onClick={handleCancelEdit}>
+                        <X className="h-3.5 w-3.5" /> Batal Edit
+                      </Button>
+                    )}
+                    <Button size="sm" onClick={handleSaveItemForm}>
+                      {editingItemId ? <Save className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                      {editingItemId ? 'Simpan Perubahan Bagian' : 'Tambah ke Susunan'}
                     </Button>
                   </div>
                 </div>

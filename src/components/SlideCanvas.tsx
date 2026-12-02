@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { SlideContent, TypographyConfig } from '@/src/types';
 import { computeDynamicLayout } from '@/src/utils/dynamicLyrics';
+import { isStructuredScheduleSlide, looksLikeRosterSlide, parseRosterContent } from '@/src/utils/scheduleSlides';
 
 interface SlideCanvasProps {
   slide?: SlideContent | null;
@@ -85,7 +86,19 @@ export function SlideCanvas({
 
   const applyCase = (val: string) => (typography.uppercaseLyrics ? val.toUpperCase() : val);
 
-  const isProgressiveDualLine = typography.displayMode === 'progressive';
+  const isRosterSlide = useMemo(() => looksLikeRosterSlide(slide), [slide]);
+  const isPrayerOrStructuredSlide = useMemo(
+    () => !isRosterSlide && isStructuredScheduleSlide(slide) && (slide?.lines?.length ?? 0) >= 2,
+    [slide, isRosterSlide]
+  );
+  const parsedRoster = useMemo(
+    () => (isRosterSlide && slide ? parseRosterContent(slide.text || '', slide.label || '') : null),
+    [isRosterSlide, slide]
+  );
+
+  // Never split Jadwal Pelayanan (roster) or structured Doa/Pengumuman slides into progressive single-line lyric mode
+  const isProgressiveDualLine =
+    typography.displayMode === 'progressive' && !isRosterSlide && !isStructuredScheduleSlide(slide);
 
   const progressivePair = useMemo(() => {
     if (!slide) return { activeLine: '', previewLine: '' };
@@ -268,7 +281,213 @@ export function SlideCanvas({
             textAlign,
           }}
         >
-          {isProgressiveDualLine ? (
+          {isRosterSlide && parsedRoster ? (
+            /* STRUCTURED JADWAL PELAYANAN / ROSTER PROJECTOR LAYOUT — LARGE, CRISP, ALIGNED COLONS */
+            (() => {
+              const rowCount = parsedRoster.rows.length;
+              const useTwoCols = rowCount >= 12;
+              const titlePx = Math.max(
+                13,
+                Math.round((rowCount <= 5 ? 76 : rowCount <= 8 ? 68 : rowCount <= 11 ? 60 : 54) * scale)
+              );
+              const rowPx = Math.max(
+                10,
+                Math.round((rowCount <= 5 ? 58 : rowCount <= 8 ? 50 : rowCount <= 11 ? 42 : 36) * scale)
+              );
+              const rowGapPx = Math.max(
+                3,
+                Math.round((rowCount <= 5 ? 18 : rowCount <= 8 ? 14 : rowCount <= 11 ? 10 : 8) * scale)
+              );
+              const colGapPx = Math.max(6, Math.round(22 * scale));
+
+              return (
+                <div
+                  key={`roster-${slide.id}-${slide.text}`}
+                  className={`w-full h-full flex flex-col items-center justify-center ${transitionClass}`}
+                  style={{
+                    backgroundColor:
+                      typography.textBackgroundOpacity > 0
+                        ? `rgba(0, 0, 0, ${typography.textBackgroundOpacity})`
+                        : 'transparent',
+                    borderRadius:
+                      typography.textBackgroundOpacity > 0 ? `${Math.max(8, Math.round(20 * scale))}px` : undefined,
+                  }}
+                >
+                  {parsedRoster.heading && (
+                    <div
+                      className="w-full text-center flex flex-col items-center"
+                      style={{ marginBottom: `${Math.max(8, Math.round(30 * scale))}px` }}
+                    >
+                      <h2
+                        className="font-display font-extrabold tracking-[0.04em] uppercase leading-[1.12]"
+                        style={{
+                          fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
+                          fontSize: `${titlePx}px`,
+                          color: '#FEF08A',
+                          textShadow: textShadowStyle,
+                          WebkitTextStroke: textOutlineStyle,
+                        }}
+                      >
+                        {parsedRoster.heading}
+                      </h2>
+                      <div
+                        className="rounded-full bg-gradient-to-r from-transparent via-amber-300/90 to-transparent"
+                        style={{
+                          marginTop: `${Math.max(4, Math.round(14 * scale))}px`,
+                          height: `${Math.max(1.5, Math.round(3.5 * scale))}px`,
+                          width: '56%',
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {useTwoCols ? (
+                    <div
+                      className="grid grid-cols-2 w-full max-w-[94%] mx-auto"
+                      style={{ columnGap: `${Math.max(12, Math.round(48 * scale))}px`, rowGap: `${rowGapPx}px` }}
+                    >
+                      {parsedRoster.rows.map((r, idx) => (
+                        <div
+                          key={idx}
+                          className="grid items-baseline text-left"
+                          style={{
+                            gridTemplateColumns: 'minmax(0, 44%) auto minmax(0, 56%)',
+                            columnGap: `${Math.max(4, Math.round(14 * scale))}px`,
+                            fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
+                            fontSize: `${rowPx}px`,
+                            lineHeight: 1.2,
+                            textShadow: textShadowStyle,
+                          }}
+                        >
+                          <span className="font-bold text-amber-200 tracking-wide truncate">{r.role}</span>
+                          <span className="font-bold text-amber-300/90">:</span>
+                          <span className="font-extrabold text-white tracking-wide truncate">{r.person}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div
+                      className="inline-grid max-w-[92%] mx-auto text-left"
+                      style={{
+                        gridTemplateColumns: 'max-content auto minmax(0, 1fr)',
+                        columnGap: `${colGapPx}px`,
+                        rowGap: `${rowGapPx}px`,
+                        fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
+                        fontSize: `${rowPx}px`,
+                        lineHeight: 1.22,
+                        textShadow: textShadowStyle,
+                        WebkitTextStroke: textOutlineStyle,
+                      }}
+                    >
+                      {parsedRoster.rows.map((r, idx) => (
+                        <React.Fragment key={idx}>
+                          <span className="font-bold text-amber-200 tracking-[0.03em] whitespace-nowrap">
+                            {r.role}
+                          </span>
+                          <span className="font-bold text-amber-300/95">:</span>
+                          <span className="font-extrabold text-white tracking-[0.02em] break-words">
+                            {r.person}
+                          </span>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  )}
+
+                  {parsedRoster.extraLines.length > 0 && (
+                    <div
+                      className="text-center max-w-[88%]"
+                      style={{ marginTop: `${Math.max(6, Math.round(24 * scale))}px` }}
+                    >
+                      {parsedRoster.extraLines.map((ln, idx) => (
+                        <p
+                          key={idx}
+                          className="font-semibold text-white/95 leading-snug"
+                          style={{
+                            fontSize: `${Math.max(10, Math.round(rowPx * 0.85))}px`,
+                            textShadow: textShadowStyle,
+                          }}
+                        >
+                          {ln}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()
+          ) : isPrayerOrStructuredSlide ? (
+            /* STRUCTURED DOA-DOA / PENGUMUMAN / POIN KHOTBAH LAYOUT — BIG HEADER + CRISP LIST */
+            (() => {
+              const allLines = (slide.text || '')
+                .split('\n')
+                .map((l) => l.trim())
+                .filter(Boolean);
+              const hasListBody = allLines.length >= 2 && allLines[0].length <= 48 && !/^\d+[.)]|^[•\-*]/.test(allLines[0]);
+              const heading = hasListBody ? allLines[0] : slide.label || '';
+              const bodyLines = hasListBody ? allLines.slice(1) : allLines;
+              const isNumberedOrBulleted = bodyLines.some((l) => /^\d+[.)]|^[•\-*]/.test(l));
+              const lineCount = bodyLines.length;
+              const headingPx = Math.max(13, Math.round((lineCount <= 4 ? 72 : lineCount <= 7 ? 64 : 56) * scale));
+              const bodyPx = Math.max(10, Math.round((lineCount <= 4 ? 56 : lineCount <= 6 ? 48 : lineCount <= 8 ? 42 : 36) * scale));
+
+              return (
+                <div
+                  key={`structured-${slide.id}-${slide.text}`}
+                  className={`w-full h-full flex flex-col items-center justify-center ${transitionClass}`}
+                >
+                  {heading && (
+                    <div
+                      className="w-full text-center flex flex-col items-center"
+                      style={{ marginBottom: `${Math.max(8, Math.round(28 * scale))}px` }}
+                    >
+                      <h2
+                        className="font-display font-extrabold tracking-[0.03em] uppercase leading-[1.15]"
+                        style={{
+                          fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
+                          fontSize: `${headingPx}px`,
+                          color: '#FEF08A',
+                          textShadow: textShadowStyle,
+                          WebkitTextStroke: textOutlineStyle,
+                        }}
+                      >
+                        {heading}
+                      </h2>
+                      <div
+                        className="rounded-full bg-gradient-to-r from-transparent via-amber-300/85 to-transparent"
+                        style={{
+                          marginTop: `${Math.max(4, Math.round(14 * scale))}px`,
+                          height: `${Math.max(1.5, Math.round(3 * scale))}px`,
+                          width: '46%',
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  <div
+                    className={`max-w-[90%] mx-auto flex flex-col ${isNumberedOrBulleted ? 'text-left' : 'text-center'}`}
+                    style={{ rowGap: `${Math.max(5, Math.round(18 * scale))}px` }}
+                  >
+                    {bodyLines.map((ln, idx) => (
+                      <p
+                        key={idx}
+                        className="leading-[1.28] whitespace-pre-wrap break-words"
+                        style={{
+                          fontFamily: `"${typography.fontFamily}", "Plus Jakarta Sans", sans-serif`,
+                          fontWeight: Math.max(typography.fontWeight, 700),
+                          fontSize: `${bodyPx}px`,
+                          color: typography.textColor,
+                          textShadow: textShadowStyle,
+                          WebkitTextStroke: textOutlineStyle,
+                        }}
+                      >
+                        {ln}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()
+          ) : isProgressiveDualLine ? (
             /* FRAMELESS MODERN SINGLE-CONTAINER PROGRESSIVE LYRICS DISPLAY (DUAL-LINE PREVIEW) */
             <div
               className="w-full mx-auto flex flex-col justify-center transition-all duration-300 ease-out"

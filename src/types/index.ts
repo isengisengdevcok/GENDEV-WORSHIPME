@@ -51,7 +51,7 @@ export interface TypographyConfig {
 export interface SlideContent {
   id: string;
   label: string; // e.g., "Bait 1", "Chorus", "Yohanes 3:16", "Pengumuman"
-  sectionType?: 'verse' | 'chorus' | 'bridge' | 'pre-chorus' | 'outro' | 'scripture' | 'announcement' | 'sermon' | 'countdown';
+  sectionType?: 'verse' | 'chorus' | 'bridge' | 'pre-chorus' | 'outro' | 'scripture' | 'announcement' | 'sermon' | 'countdown' | 'prayer' | 'roster';
   text: string;
   lines: string[];
   nextLinePreview?: string;
@@ -66,7 +66,7 @@ export interface SlideContent {
 
 export interface PlaylistItem {
   id: string;
-  type: 'song' | 'bible' | 'media' | 'announcement' | 'sermon' | 'countdown';
+  type: 'song' | 'bible' | 'media' | 'announcement' | 'sermon' | 'countdown' | 'prayer' | 'roster';
   sourceId?: string;
   title: string;
   subtitle?: string;
@@ -273,6 +273,7 @@ export interface MediaItem {
 export type ServiceItemType =
   | 'countdown'
   | 'opening'
+  | 'roster'
   | 'praise'
   | 'worship'
   | 'prayer'

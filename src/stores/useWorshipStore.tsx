@@ -12,6 +12,7 @@ import type {
 } from '@/src/types';
 import { DEFAULT_TYPOGRAPHY, generateSlidesFromLyrics } from '@/src/utils/dynamicLyrics';
 import { api } from '@/src/services/api';
+import { getCurrentViewMode } from '@/src/services/platform';
 
 const DEFAULT_SETTINGS_CLIENT: AppSettings = {
   general: {

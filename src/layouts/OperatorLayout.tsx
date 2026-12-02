@@ -1,15 +1,21 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CalendarDays,
   ExternalLink,
   HelpCircle,
   LayoutGrid,
   MessageSquare,
+  MonitorOff,
   Send,
   Settings,
 } from 'lucide-react';
 import { useWorshipStore } from '@/src/stores/useWorshipStore';
-import { isTauriDesktop, openTauriOutputWindow } from '@/src/services/platform';
+import {
+  closeTauriOutputWindow,
+  isTauriDesktop,
+  isTauriOutputWindowOpen,
+  openTauriOutputWindow,
+} from '@/src/services/platform';
 import { Button } from '@/src/components/ui/button';
 import type { AppPage } from '@/src/types';
 
@@ -28,11 +34,36 @@ export function OperatorLayout({ children }: { children: React.ReactNode }) {
   const { activePage, setActivePage, takePreviewToLive, settings, notify, toastMessage } = useWorshipStore();
   const isFullConsole = activePage === 'easyworship';
   const desktopMode = isTauriDesktop();
+  const [projectorOpen, setProjectorOpen] = useState(false);
+
+  useEffect(() => {
+    if (!desktopMode) return;
+    let active = true;
+    const pollStatus = async () => {
+      const open = await isTauriOutputWindowOpen('projector');
+      if (active) setProjectorOpen(open);
+    };
+    void pollStatus();
+    const timer = window.setInterval(() => void pollStatus(), 1500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [desktopMode]);
 
   const handleOpenDesktopProjector = async () => {
     const ok = await openTauriOutputWindow('projector', settings.display.projectorMonitorId || 'display-2');
     if (ok) {
-      notify('Jendela Proyektor Layar Penuh dibuka di monitor eksternal.');
+      setProjectorOpen(true);
+      notify('Jendela Proyektor dibuka. Tekan ESC atau klik Tutup Proyektor untuk menutup.');
+    }
+  };
+
+  const handleCloseDesktopProjector = async () => {
+    const ok = await closeTauriOutputWindow('projector');
+    if (ok) {
+      setProjectorOpen(false);
+      notify('Jendela Proyektor ditutup.');
     }
   };
 
@@ -73,7 +104,7 @@ export function OperatorLayout({ children }: { children: React.ReactNode }) {
         </nav>
 
         {/* Zone 3: Primary Action */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {!isFullConsole ? (
             <Button
               size="sm"
@@ -84,13 +115,25 @@ export function OperatorLayout({ children }: { children: React.ReactNode }) {
               <Send className="h-3 w-3" /> Go Live
             </Button>
           ) : desktopMode ? (
-            <button
-              type="button"
-              onClick={() => void handleOpenDesktopProjector()}
-              className="inline-flex items-center gap-1 h-7 px-3 rounded-md text-xs font-medium bg-cyan-600 hover:bg-cyan-500 text-white whitespace-nowrap shrink-0 transition-colors"
-            >
-              Proyektor <ExternalLink className="h-3 w-3" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleOpenDesktopProjector()}
+                className="inline-flex items-center gap-1 h-7 px-3 rounded-md text-xs font-medium bg-cyan-600 hover:bg-cyan-500 text-white whitespace-nowrap shrink-0 transition-colors"
+              >
+                {projectorOpen ? 'Fokus Proyektor' : 'Proyektor'} <ExternalLink className="h-3 w-3" />
+              </button>
+              {projectorOpen && (
+                <button
+                  type="button"
+                  onClick={() => void handleCloseDesktopProjector()}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium bg-rose-600 hover:bg-rose-500 text-white whitespace-nowrap shrink-0 transition-colors"
+                  title="Tutup Jendela Proyektor"
+                >
+                  <MonitorOff className="h-3 w-3" /> Tutup
+                </button>
+              )}
+            </div>
           ) : (
             <a
               href="/?view=projector"

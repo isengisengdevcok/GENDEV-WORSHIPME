@@ -29,7 +29,12 @@ export function StageDisplayPage() {
           href="/?view=stage"
           target="_blank"
           rel="noopener noreferrer"
-          onClick={() => void openTauriOutputWindow('stage', settings.display.stageMonitorId)}
+          onClick={(e) => {
+            if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+              e.preventDefault();
+              void openTauriOutputWindow('stage', settings.display.stageMonitorId);
+            }
+          }}
           className="inline-flex items-center gap-2 h-9 px-4 rounded-xl bg-cyan-600 text-white text-sm font-medium hover:bg-cyan-500 whitespace-nowrap"
         >
           <Tv2 className="h-4 w-4" /> Buka Stage Display di Monitor Kedua
